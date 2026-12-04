@@ -1,0 +1,422 @@
+/* Dandelions Inventory app. Talks to the Dandelions Time Clock Apps Script (same login). Works offline: actions wait in a queue on this phone and send when back online. */
+(function () {
+  'use strict';
+  var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
+  var VER = '1.0';
+  var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
+  var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
+  var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null;
+
+  /* ---------- small helpers ---------- */
+  function load(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
+  function keep(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
+  function $(s, r) { return (r || document).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function n3(x) { return Math.round((+x || 0) * 1000) / 1000; }
+  function fq(q, u) { q = n3(q); if (u === 'g' && Math.abs(q) >= 1000) return n3(q / 1000) + ' kg'; if (u === 'ml' && Math.abs(q) >= 1000) return n3(q / 1000) + ' L'; return q + ' ' + (u || ''); }
+  function fdt(s) { if (!s) return ''; var d = new Date(String(s).length > 10 ? s + '+08:00' : s + 'T12:00:00+08:00'); return d.toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: String(s).length > 10 ? 'numeric' : undefined, minute: String(s).length > 10 ? '2-digit' : undefined }); }
+  function cid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function per(it) { var m = /1\s*(pack|pc|bote|bottle|lata|sachet|batch|order|stick|slice|x)[^=]*=\s*([\d.,]+)/i.exec(it && it.how || ''); return m ? +m[2].replace(/,/g, '') : 0; }
+  function toast(m, cls) { var t = document.createElement('div'); t.className = cls || 'ok'; t.setAttribute('role', 'status'); t.style.cssText = 'position:fixed;left:12px;right:12px;bottom:78px;z-index:20'; t.textContent = m; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 3500); }
+  function busy(b, txt) { if (!b) return; b.disabled = true; b.dataset.t = b.innerHTML; b.innerHTML = '<span class="spin" aria-hidden="true"></span> ' + (txt || 'Saving…'); }
+  function unbusy(b) { if (b && b.dataset.t) { b.disabled = false; b.innerHTML = b.dataset.t; } }
+  function item(name) { name = String(name || '').toLowerCase(); return (D && D.items || []).filter(function (x) { return x.item.toLowerCase() === name; })[0]; }
+  function stockOf(loc, name) { var k = loc + '|' + name; return D && D.stock && k in D.stock ? D.stock[k] : null; }
+  function myLocs() { return D && D.me ? D.me.locs : []; }
+
+  /* ---------- server ---------- */
+  function call(fn, args) {
+    var ctl = window.AbortController ? new AbortController() : null, t = setTimeout(function () { ctl && ctl.abort(); }, 60000);
+    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args, pid: '' }), signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { clearTimeout(t); return r.json(); }, function (e) { clearTimeout(t); var x = new Error(navigator.onLine ? 'No reply from the server. Check your internet.' : 'No internet.'); x.net = true; throw x; })
+      .then(function (j) { if (j && j.ok) return j.r; var x = new Error((j && j.e) || 'Server error. Please try again.'); if (/session|log in again|logged out/i.test(x.message)) x.auth = true; throw x; });
+  }
+  function api(fn) { var a = Array.prototype.slice.call(arguments, 1); return call(fn, [S && S.token].concat(a)).catch(function (e) { if (e.auth) { S = null; keep(LS.s, null); render(); } throw e; }); }
+
+  /* ---------- offline queue ---------- */
+  function enqueue(fn, args, label) { Q.push({ id: cid(), fn: fn, args: args, label: label, at: new Date().toISOString(), err: '' }); if (!keep(LS.q, Q)) { Q.pop(); throw new Error('Phone storage is full. Connect to the internet first.'); } netBar(); flush(); }
+  function flush() {
+    if (flushing || !S || !Q.length || !navigator.onLine) { netBar(); return Promise.resolve(); }
+    flushing = true; netBar();
+    var next = function () {
+      var job = Q.filter(function (j) { return !j.err; })[0]; if (!job) return Promise.resolve();
+      return call(job.fn, [S.token].concat(job.args)).then(function (r) {
+        Q = Q.filter(function (j) { return j.id !== job.id; }); keep(LS.q, Q);
+        if (job.fn === 'invStockIn' && r && r.message) { keep('dginv_lastmsg', r.message); }
+        toast('Sent: ' + job.label); return next();
+      }, function (e) {
+        if (e.net) throw e;
+        if (e.auth) { S = null; keep(LS.s, null); throw e; }
+        job.err = e.message; keep(LS.q, Q); return next();
+      });
+    };
+    return next().then(function () { return refresh(true); }).catch(function () {}).then(function () { flushing = false; netBar(); if (!S) render(); else if (view === 'home' || view === 'more') render(); });
+  }
+  function netBar() {
+    var b = $('#net'); if (!b) return;
+    var wait = Q.filter(function (j) { return !j.err; }).length, bad = Q.length - wait;
+    if (!navigator.onLine) { b.className = 'net off'; b.textContent = 'Offline' + (wait ? ': ' + wait + ' waiting to send' : '. You can keep working; it will send later.') ; b.hidden = false; }
+    else if (wait || bad) { b.className = 'net q'; b.innerHTML = flushing ? 'Sending ' + wait + '…' : (wait ? wait + ' waiting to send. ' : '') + (bad ? bad + ' not accepted, see More.' : ''); b.hidden = false; }
+    else b.hidden = true;
+  }
+  window.addEventListener('online', function () { netBar(); flush(); });
+  window.addEventListener('offline', netBar);
+
+  function refresh(quiet) {
+    if (!S) return Promise.resolve();
+    return Promise.all([api('invData'), api('invDrList', 21)]).then(function (r) {
+      D = r[0]; DRS = r[1]; keep(LS.d, D); keep(LS.drs, DRS);
+      if (!quiet) render();
+    }).catch(function (e) { if (!quiet) toast(e.message, 'err'); });
+  }
+
+  /* ---------- shell ---------- */
+  function tabs() {
+    var t = [['home', 'Home'], ['drs', 'DRs']];
+    if (myLocs().indexOf('Stock Room') >= 0) t.push(['newdr', 'New DR']);
+    t.push(['count', 'Count'], ['stock', 'Stock'], ['calc', 'Calculator']);
+    if (D && D.me && D.me.stockIn) t.push(['stockin', 'Stock In']);
+    t.push(['more', 'More']);
+    return t;
+  }
+  function shell(body) {
+    root.innerHTML = '<header class="top"><img src="logo.png" alt="Dandelions Gourmet"><div class="t"><b>Inventory</b><span>' + esc(S ? S.name : '') + (D && D.at ? ' · data ' + esc(fdt(D.at)) : '') + '</span></div></header>' +
+      '<div id="net" class="net" hidden role="status"></div><main class="wrap" id="main">' + body + '</main>' +
+      '<nav class="tabs" aria-label="Main">' + tabs().map(function (t) { return '<button data-v="' + t[0] + '"' + (t[0] === view ? ' aria-current="page"' : '') + '>' + t[1] + '</button>'; }).join('') + '</nav>';
+    $$('nav.tabs button').forEach(function (b) { b.onclick = function () { go(b.dataset.v); }; });
+    netBar();
+  }
+  function go(v, arg) { view = v; render(arg); window.scrollTo(0, 0); }
+  function render(arg) {
+    if (!S) return vLogin();
+    if (!D) { root.innerHTML = '<main class="wrap"><div class="hero"><img src="logo.png" alt="Dandelions Gourmet"></div><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
+    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr }[view] || vHome)(arg);
+  }
+
+  /* ---------- login ---------- */
+  function vLogin(msg) {
+    root.innerHTML = '<main class="wrap"><div class="hero"><img src="logo.png" alt="Dandelions Gourmet"><h1>Inventory</h1><p class="mut">Same Staff ID and PIN as the Time Clock</p></div>' +
+      '<form class="card" id="lf"><label for="lid">Staff ID</label><input id="lid" autocomplete="username" autocapitalize="characters" placeholder="e.g. DG-012" required>' +
+      '<label for="lpin">PIN</label><input id="lpin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="4" required>' +
+      '<div id="le" class="err" role="alert"' + (msg ? '' : ' hidden') + '>' + esc(msg || '') + '</div>' +
+      '<button class="btn p full" style="margin-top:16px">Log in</button></form>' +
+      (Q.length ? '<p class="warn">' + Q.length + ' saved action(s) are waiting on this phone. Log in to send them.</p>' : '') +
+      '<p class="mut" style="text-align:center">Office staff cannot use this app.</p></main>';
+    $('#lf').onsubmit = function (ev) {
+      ev.preventDefault(); var e = $('#le'), b = ev.target.querySelector('button'); e.hidden = true;
+      if (!navigator.onLine) { e.textContent = 'Logging in needs internet. Connect once, then the app works offline.'; e.hidden = false; return; }
+      busy(b, 'Checking…');
+      var id = $('#lid').value.trim().toUpperCase(); if (/^\d{1,4}$/.test(id)) id = 'DG-' + ('00' + id).slice(-3);
+      call('login', [id, $('#lpin').value]).then(function (r) {
+        if (r.must) throw new Error('Please change your PIN first in the Time Clock app, then come back.');
+        S = { token: r.token, name: r.name }; keep(LS.s, S);
+        return Promise.all([call('invData', [S.token]), call('invDrList', [S.token, 21])]);
+      }).then(function (r) { D = r[0]; DRS = r[1]; keep(LS.d, D); keep(LS.drs, DRS); view = 'home'; render(); flush(); })
+        .catch(function (x) { S = null; keep(LS.s, null); e.textContent = x.message; e.hidden = false; unbusy(b); });
+    };
+  }
+
+  /* ---------- home ---------- */
+  function vHome() {
+    var locs = myLocs(), pend = DRS.filter(function (d) { return d.status === 'Pending' && locs.indexOf(d.to) >= 0; }),
+      mm = DRS.filter(function (d) { return d.status === 'Mismatch'; }), low = 0;
+    locs.forEach(function (l) { D.items.forEach(function (it) { var s = stockOf(l, it.item), p = it.par[l] && it.par[l].par; if (s !== null && p !== null && s < p) low++; }); });
+    var h = '<h1>Hi, ' + esc(S.name.split(' ')[0]) + '</h1><p class="mut">Your locations: ' + esc(locs.join(', ')) + '</p>' +
+      '<div class="kpi"><div><b>' + pend.length + '</b>DR to receive</div><div><b>' + mm.length + '</b>Mismatch</div><div><b>' + low + '</b>Below par</div></div>';
+    if (pend.length) h += '<h2>To receive</h2>' + drItems(pend);
+    if (mm.length) h += '<h2>Needs IR</h2>' + drItems(mm);
+    h += '<div class="row" style="margin-top:16px">' + (locs.indexOf('Stock Room') >= 0 ? '<button class="btn p" data-go="newdr">New DR</button>' : '') + '<button class="btn" data-go="count">Daily count</button><button class="btn" data-go="stock">Stock</button></div>';
+    shell(h); bindDrItems(); $$('[data-go]').forEach(function (b) { b.onclick = function () { go(b.dataset.go); }; });
+  }
+  function drItems(list) {
+    if (!list.length) return '<p class="mut">None.</p>';
+    return '<ul class="list">' + list.map(function (d) { return '<li><div class="n"><b>' + esc(d.drNo) + ' · ' + esc(d.from) + ' → ' + esc(d.to) + '</b><small>' + esc(fdt(d.createdAt)) + ' · ' + d.lines.length + ' item(s) · by ' + esc(d.createdBy) + '</small></div><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span><button class="btn sm" data-dr="' + esc(d.drNo) + '">Open</button></li>'; }).join('') + '</ul>';
+  }
+  function bindDrItems() { $$('[data-dr]').forEach(function (b) { b.onclick = function () { go('dr', b.dataset.dr); }; }); }
+
+  /* ---------- DR list + detail ---------- */
+  function vDrs() {
+    shell('<div class="row"><h1 style="flex:3">DRs</h1><button class="btn sm" id="rf">Refresh</button></div>' + drItems(DRS));
+    bindDrItems(); $('#rf').onclick = function () { var b = this; busy(b, 'Loading…'); refresh().then(function () { unbusy(b); }); };
+  }
+  function vDr(no) {
+    no = no || DEEP; DEEP = ''; if (!no) return go('home');
+    var d = DRS.filter(function (x) { return x.drNo === no; })[0];
+    if (!d) { shell('<p>Loading ' + esc(no) + '…</p>'); api('invDrGet', no).then(function (x) { DRS.unshift(x); keep(LS.drs, DRS); vDr(no); }, function (e) { shell('<div class="err">' + esc(e.message) + '</div>'); }); return; }
+    var canRecv = d.status === 'Pending' && (myLocs().indexOf(d.to) >= 0), h = '<p><button class="btn sm" id="bk">‹ Back</button></p><h1>' + esc(d.drNo) + '</h1><p><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span> ' + esc(d.from) + ' → <b>' + esc(d.to) + '</b></p>' +
+      '<p class="mut">Made ' + esc(fdt(d.createdAt)) + ' by ' + esc(d.createdBy) + (d.receivedBy ? ' · received by ' + esc(d.receivedBy) + ' ' + esc(fdt(d.receivedAt)) : '') + (d.irBy ? ' · IR by ' + esc(d.irBy) : '') + '</p>' + (d.note ? '<p>Note: ' + esc(d.note) + '</p>' : '');
+    if (canRecv) {
+      h += '<div class="card"><h2 style="margin-top:0">Receive</h2><p>Count each item that arrived and type the amount. Type 0 if it did not arrive.</p>' +
+        d.lines.map(function (l, i) { return '<div class="cnt"><label for="rv' + i + '" style="margin:0">' + esc(l.item) + '<br><small class="mut">sent ' + esc(fq(l.sent, l.uom)) + '</small></label><input id="rv' + i + '" type="number" inputmode="decimal" step="any" min="0" data-item="' + esc(l.item) + '" aria-label="Received ' + esc(l.item) + ' in ' + esc(l.uom) + '"></div>'; }).join('') +
+        '<div id="re" class="err" hidden role="alert"></div><button class="btn p full" id="rcv" style="margin-top:14px">Save what arrived</button></div>';
+    } else {
+      h += '<ul class="list">' + d.lines.map(function (l) { return '<li><div class="n"><b>' + esc(l.item) + '</b><small>sent ' + esc(fq(l.sent, l.uom)) + (l.received !== null ? ' · received ' + esc(fq(l.received, l.uom)) : '') + (l.reason ? ' · ' + esc(l.reason) + ': ' + esc(l.explain) : '') + '</small></div>' + (l.diff ? '<span class="q low">' + (l.diff > 0 ? '+' : '') + esc(n3(l.diff)) + '</span>' : (l.received !== null ? '<span class="q good">✓</span>' : '')) + '</li>'; }).join('') + '</ul>';
+    }
+    if (d.status === 'Mismatch') h += irForm(d);
+    shell(h); $('#bk').onclick = function () { go('drs'); };
+    if (canRecv) $('#rcv').onclick = function () {
+      var recv = {}, bad = '';
+      $$('[data-item]').forEach(function (i) { if (i.value === '' || +i.value < 0) bad = bad || i.dataset.item; recv[i.dataset.item] = +i.value; });
+      if (bad) { $('#re').textContent = 'Type what arrived for ' + bad + ' (0 if none).'; $('#re').hidden = false; return; }
+      d.status = 'Pending (saving)';
+      d.lines.forEach(function (l) { l.received = recv[l.item]; l.diff = n3(recv[l.item] - l.sent); });
+      var mm = d.lines.some(function (l) { return l.diff !== 0; });
+      d.status = mm ? 'Mismatch' : 'Complete'; keep(LS.drs, DRS);
+      enqueue('invDrReceive', [d.drNo, recv], 'Receive ' + d.drNo);
+      toast(mm ? 'Saved. Some items do not match: fill in the IR.' : 'Saved. Everything matches.', mm ? 'warn' : 'ok'); vDr(no);
+    };
+    if (d.status === 'Mismatch') bindIr(d);
+  }
+  function irForm(d) {
+    var ls = d.lines.filter(function (l) { return l.diff; });
+    return '<div class="card"><h2 style="margin-top:0">Incident Report (IR)</h2><p>Ipaliwanag kung bakit hindi tugma ang DR.</p>' + ls.map(function (l, i) {
+      return '<div style="border-top:1px solid #333;padding-top:8px"><h3>' + esc(l.item) + ' <span class="low">(' + (l.diff > 0 ? '+' : '') + esc(fq(l.diff, l.uom)) + ')</span></h3>' +
+        '<label for="ir' + i + '">Dahilan</label><select id="ir' + i + '" data-ir="' + esc(l.item) + '"><option value="">Pumili…</option>' + D.reasons.map(function (r) { return '<option>' + esc(r) + '</option>'; }).join('') + '</select>' +
+        '<label for="ix' + i + '">Ipaliwanag (kailangan)</label><textarea id="ix' + i + '" data-ix="' + esc(l.item) + '" placeholder="Hal.: 2kg ng repolyo, nalanta sa biyahe, itinapon."></textarea></div>';
+    }).join('') + '<label>Pirma (kailangan)</label><canvas class="sig" id="sig" aria-label="Signature pad: sign with your finger"></canvas><p><button class="btn sm" id="sigc" type="button">Ulitin ang pirma</button></p>' +
+      '<div id="ie" class="err" hidden role="alert"></div><button class="btn p full" id="irs">Submit IR</button></div>';
+  }
+  function bindIr(d) {
+    var c = $('#sig'), x = c.getContext('2d'), drew = false, down = false;
+    function size() { var r = c.getBoundingClientRect(); c.width = r.width * 2; c.height = r.height * 2; x.lineWidth = 5; x.lineCap = 'round'; x.strokeStyle = '#000'; drew = false; }
+    size();
+    function pt(e) { var r = c.getBoundingClientRect(); return [(e.clientX - r.left) * 2, (e.clientY - r.top) * 2]; }
+    c.onpointerdown = function (e) { down = true; c.setPointerCapture(e.pointerId); var p = pt(e); x.beginPath(); x.moveTo(p[0], p[1]); };
+    c.onpointermove = function (e) { if (!down) return; var p = pt(e); x.lineTo(p[0], p[1]); x.stroke(); drew = true; };
+    c.onpointerup = c.onpointercancel = function () { down = false; };
+    $('#sigc').onclick = size;
+    $('#irs').onclick = function () {
+      var items = {}, err = '';
+      $$('[data-ir]').forEach(function (s) { var it = s.dataset.ir, ex = $('[data-ix="' + CSS.escape(it) + '"]').value.trim(); if (!s.value) err = err || 'Pumili ng dahilan para sa ' + it + '.'; else if (!ex) err = err || 'Kailangang punan ang paliwanag bago i-submit (' + it + ').'; items[it] = { reason: s.value, explain: ex }; });
+      if (!err && !drew) err = 'Pumirma muna bago i-submit.';
+      if (err) { $('#ie').textContent = err; $('#ie').hidden = false; return; }
+      var sig = c.toDataURL('image/png');
+      d.status = 'Explained'; d.lines.forEach(function (l) { if (items[l.item]) { l.reason = items[l.item].reason; l.explain = items[l.item].explain; } }); keep(LS.drs, DRS);
+      enqueue('invIrSubmit', [d.drNo, items, sig], 'IR ' + d.drNo); toast('IR saved.'); vDr(d.drNo);
+    };
+  }
+
+  /* ---------- item picker ---------- */
+  function picker(input, onPick) {
+    var box = document.createElement('div'); box.className = 'picks'; box.hidden = true; box.setAttribute('role', 'listbox'); input.parentNode.appendChild(box);
+    input.setAttribute('autocomplete', 'off'); input.setAttribute('role', 'combobox'); input.setAttribute('aria-expanded', 'false');
+    function show() {
+      var q = input.value.trim().toLowerCase(), words = q.split(/\s+/).filter(Boolean);
+      var hits = D.items.filter(function (it) { var n = (it.item + ' ' + it.cat).toLowerCase(); return words.every(function (w) { return n.indexOf(w) >= 0; }); }).slice(0, 12);
+      box.innerHTML = hits.length ? hits.map(function (it) { return '<button type="button" role="option" data-p="' + esc(it.item) + '">' + esc(it.item) + ' <small>· ' + esc(it.cat) + ' · ' + esc(it.uom) + '</small></button>'; }).join('') : '<p class="mut" style="padding:10px">No item found.</p>';
+      box.hidden = !q; input.setAttribute('aria-expanded', String(!box.hidden));
+      $$('button', box).forEach(function (b) { b.onmousedown = function (e) { e.preventDefault(); }; b.onclick = function () { input.value = b.dataset.p; box.hidden = true; onPick(item(b.dataset.p)); }; });
+    }
+    input.oninput = show; input.onfocus = show; input.onblur = function () { setTimeout(function () { box.hidden = true; }, 150); };
+    input.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); var f = $('button', box); if (f) f.click(); } };
+  }
+
+  /* ---------- new DR ---------- */
+  function vNewDr(pre) {
+    if (myLocs().indexOf('Stock Room') < 0) return go('home');
+    draftDR = pre || draftDR || { to: '', lines: [], note: '' };
+    var dr = draftDR;
+    var h = '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma)</p><label>Send to</label><div class="seg" id="to">' + ['LP', 'Bacoor', 'Dasma'].map(function (b) { return '<button type="button" aria-pressed="' + (dr.to === b) + '" data-to="' + b + '">' + b + '</button>'; }).join('') + '</div>' +
+      (dr.to ? '<p><button class="btn sm" id="fill" type="button">Add items below par at ' + esc(dr.to) + ' (up to full)</button></p>' : '') +
+      '<div class="card"><label for="pk">Add item</label><div class="pick"><input id="pk" placeholder="Type to search, e.g. cab"></div>' +
+      '<div id="lines">' + dr.lines.map(function (l, i) { var it = item(l.item) || { uom: '' }; return '<div class="ln"><div><b>' + esc(l.item) + '</b><br><small class="mut">stock room: ' + esc(stockOf('Stock Room', l.item) === null ? '—' : fq(stockOf('Stock Room', l.item), it.uom)) + '</small></div><label class="sr" for="lq' + i + '">Quantity of ' + esc(l.item) + '</label><input id="lq' + i + '" type="number" inputmode="decimal" step="any" min="0" data-i="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-del="' + i + '" aria-label="Remove ' + esc(l.item) + '">×</button></div>'; }).join('') + '</div>' +
+      (dr.lines.length ? '' : '<p class="mut">No items yet.</p>') + '</div><label for="nt">Note (optional)</label><input id="nt" value="' + esc(dr.note) + '" placeholder="e.g. via Lalamove, rider name">' +
+      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">Send DR</button>';
+    shell(h);
+    $$('[data-to]').forEach(function (b) { b.onclick = function () { dr.to = b.dataset.to; vNewDr(); }; });
+    picker($('#pk'), function (it) { if (!it) return; if (dr.lines.some(function (l) { return l.item === it.item; })) { toast(it.item + ' is already listed.', 'warn'); return; } dr.lines.push({ item: it.item, qty: '' }); vNewDr(); setTimeout(function () { var q = $('#lq' + (dr.lines.length - 1)); q && q.focus(); }, 50); });
+    $$('[data-i]').forEach(function (i) { i.oninput = function () { dr.lines[+i.dataset.i].qty = i.value; }; });
+    $$('[data-del]').forEach(function (b) { b.onclick = function () { dr.lines.splice(+b.dataset.del, 1); vNewDr(); }; });
+    $('#nt').oninput = function () { dr.note = this.value; };
+    if ($('#fill')) $('#fill').onclick = function () {
+      var add = 0; D.items.forEach(function (it) { var p = it.par[dr.to] || {}, s = stockOf(dr.to, it.item); if (p.full && s !== null && s < (p.par || 0) && !dr.lines.some(function (l) { return l.item === it.item; })) { dr.lines.push({ item: it.item, qty: n3(p.full - s) }); add++; } });
+      toast(add ? add + ' item(s) added. Check the amounts.' : 'Nothing below par with a known count at ' + dr.to + '.', add ? 'ok' : 'warn'); vNewDr();
+    };
+    $('#send').onclick = function () {
+      var e = $('#de'); e.hidden = true;
+      if (!dr.to) { e.textContent = 'Pick the branch.'; e.hidden = false; return; }
+      var lines = dr.lines.map(function (l) { return { item: l.item, qty: +l.qty }; });
+      var bad = lines.filter(function (l) { return !(l.qty > 0); })[0];
+      if (!lines.length) { e.textContent = 'Add at least one item.'; e.hidden = false; return; }
+      if (bad) { e.textContent = 'Type the quantity for ' + bad.item + '.'; e.hidden = false; return; }
+      var f = { to: dr.to, lines: lines, note: dr.note, clientId: cid() };
+      DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date().toISOString().slice(0, 19), from: 'Stock Room', to: dr.to, status: 'Pending', createdBy: S.name, note: dr.note, lines: lines.map(function (l) { return { item: l.item, uom: (item(l.item) || {}).uom, sent: l.qty, received: null, diff: null }; }) });
+      keep(LS.drs, DRS); lines.forEach(function (l) { var k = 'Stock Room|' + l.item; if (k in D.stock) D.stock[k] = n3(D.stock[k] - l.qty); }); keep(LS.d, D);
+      enqueue('invDrCreate', [f], 'DR to ' + dr.to); draftDR = null; toast('DR saved for ' + f.to + '.'); go('drs');
+    };
+  }
+
+  /* ---------- count ---------- */
+  function vCount(loc) {
+    var locs = myLocs(); loc = loc || load(LS.loc) || locs[0]; if (locs.indexOf(loc) < 0) loc = locs[0]; keep(LS.loc, loc);
+    var h = '<h1>Daily count</h1><p class="mut">Count what is left now. The first count of an item is its beginning stock.</p>' +
+      (locs.length > 1 ? '<div class="seg" id="loc">' + locs.map(function (l) { return '<button type="button" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' : '<p><b>' + esc(loc) + '</b></p>') +
+      '<label for="cs">Search</label><input id="cs" placeholder="Type to filter items"><div id="cl"></div><div id="ce" class="err" hidden role="alert"></div><button class="btn p full" id="csave" style="margin-top:14px">Save count</button>';
+    shell(h);
+    var vals = {};
+    function draw() {
+      var q = $('#cs').value.trim().toLowerCase(), cat = '', out = '';
+      D.items.forEach(function (it, i) {
+        if (q && (it.item + ' ' + it.cat).toLowerCase().indexOf(q) < 0) return;
+        if (it.cat !== cat) { cat = it.cat; out += '<div class="cat">' + esc(cat) + '</div>'; }
+        var s = stockOf(loc, it.item), p = per(it);
+        out += '<div class="cnt"><label for="c' + i + '" style="margin:0">' + esc(it.item) + '<br><small class="mut">' + esc(it.uom) + (s !== null ? ' · now ' + esc(fq(s, it.uom)) : ' · not counted yet') + '</small></label><input id="c' + i + '" type="number" inputmode="decimal" step="any" min="0" data-c="' + esc(it.item) + '" value="' + esc(vals[it.item] !== undefined ? vals[it.item] : '') + '" aria-label="Count of ' + esc(it.item) + ' in ' + esc(it.uom) + '">' +
+          (p ? '<div class="pk"><label for="p' + i + '" style="margin:0;font-weight:400">Packs (1 = ' + p + ' ' + esc(it.uom) + ')</label><input id="p' + i + '" type="number" inputmode="decimal" step="any" min="0" data-pk="' + esc(it.item) + '" data-per="' + p + '"></div>' : '') + '</div>';
+      });
+      $('#cl').innerHTML = out || '<p class="mut">No items match.</p>';
+      $$('[data-c]').forEach(function (i) { i.oninput = function () { vals[i.dataset.c] = i.value; }; });
+      $$('[data-pk]').forEach(function (i) { i.oninput = function () { var t = $('[data-c="' + CSS.escape(i.dataset.pk) + '"]'); t.value = i.value === '' ? '' : n3(+i.value * +i.dataset.per); vals[i.dataset.pk] = t.value; }; });
+    }
+    $('#cs').oninput = draw; draw();
+    $$('[data-l]').forEach(function (b) { b.onclick = function () { vCount(b.dataset.l); }; });
+    $('#csave').onclick = function () {
+      var counts = {}; Object.keys(vals).forEach(function (k) { if (vals[k] !== '' && +vals[k] >= 0) counts[k] = +vals[k]; });
+      var n = Object.keys(counts).length; if (!n) { $('#ce').textContent = 'Type at least one count.'; $('#ce').hidden = false; return; }
+      if (!confirm('Save ' + n + ' count(s) for ' + loc + '?')) return;
+      Object.keys(counts).forEach(function (k) { D.stock[loc + '|' + k] = counts[k]; }); keep(LS.d, D);
+      enqueue('invCount', [{ location: loc, counts: counts, clientId: cid() }], 'Count ' + loc + ' (' + n + ')'); toast('Count saved.'); vCount(loc);
+    };
+  }
+
+  /* ---------- stock overview ---------- */
+  function vStock(loc) {
+    var locs = D.me.mgr ? D.locs : myLocs(); loc = loc || load(LS.loc) || locs[0]; if (locs.indexOf(loc) < 0) loc = locs[0];
+    var h = '<div class="row"><h1 style="flex:3">Stock</h1><button class="btn sm" id="rf">Refresh</button></div><div class="seg">' + locs.map(function (l) { return '<button type="button" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' +
+      '<div class="row" style="margin-top:10px"><input id="ss" placeholder="Search items" aria-label="Search items"><label style="flex:0 0 auto;display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="lo" style="width:28px;min-height:28px"> Below par only</label></div><div id="sl"></div>';
+    shell(h);
+    function draw() {
+      var q = $('#ss').value.trim().toLowerCase(), lo = $('#lo').checked, cat = '', out = '';
+      D.items.forEach(function (it) {
+        if (q && (it.item + ' ' + it.cat).toLowerCase().indexOf(q) < 0) return;
+        var s = stockOf(loc, it.item), p = it.par[loc] || {}, below = s !== null && p.par !== null && p.par !== undefined && s < p.par;
+        if (lo && !below) return;
+        if (it.cat !== cat) { cat = it.cat; out += '<div class="cat">' + esc(cat) + '</div>'; }
+        out += '<ul class="list"><li><div class="n"><b>' + esc(it.item) + '</b><small>' + (p.par !== null && p.par !== undefined ? 'par ' + esc(fq(p.par, it.uom)) + ' · full ' + esc(fq(p.full, it.uom)) : 'no par set') + (below && p.full ? ' · to DR ' + esc(fq(p.full - s, it.uom)) : '') + '</small></div><span class="q ' + (below ? 'low' : s !== null ? 'good' : '') + '">' + (s === null ? '—' : (below ? '🔴 ' : '') + esc(fq(s, it.uom))) + '</span></li></ul>';
+      });
+      $('#sl').innerHTML = out || '<p class="mut">Nothing to show.</p>';
+    }
+    $('#ss').oninput = draw; $('#lo').onchange = draw; draw();
+    $$('[data-l]').forEach(function (b) { b.onclick = function () { keep(LS.loc, b.dataset.l); vStock(b.dataset.l); }; });
+    $('#rf').onclick = function () { var b = this; busy(b, 'Loading…'); refresh(true).then(function () { vStock(loc); }); };
+  }
+
+  /* ---------- DR calculator ---------- */
+  function vCalc() {
+    var h = '<h1>DR Calculator</h1><p class="mut">Type how many orders you expect for each menu item. The ingredients to DR are added up below.</p><div id="ml"></div><h2>Ingredients needed</h2><div id="res"></div>' +
+      (myLocs().indexOf('Stock Room') >= 0 ? '<label>Make a DR for</label><div class="seg">' + ['LP', 'Bacoor', 'Dasma'].map(function (b) { return '<button type="button" data-mk="' + b + '">' + b + '</button>'; }).join('') + '</div>' : '') +
+      '<p><button class="btn red sm" id="clr">Clear all</button></p>';
+    shell(h);
+    var cat = '', out = '';
+    D.recipes.forEach(function (r, i) { if (r.cat !== cat) { cat = r.cat; out += '<div class="cat">' + esc(cat) + '</div>'; } out += '<div class="cnt"><label for="m' + i + '" style="margin:0">' + esc(r.menu) + '</label><input id="m' + i + '" type="number" inputmode="numeric" min="0" step="1" data-m="' + esc(r.menu) + '" value="' + esc(CALC[r.menu] || '') + '"></div>'; });
+    $('#ml').innerHTML = out;
+    function totals() {
+      var t = {}; D.recipes.forEach(function (r) { var n = +CALC[r.menu] || 0; if (!n) return; r.lines.forEach(function (l) { var k = l.item.replace(/\?+$/, '').trim(); t[k] = t[k] || { qty: 0, uom: l.uom }; t[k].qty += n * l.qty; }); });
+      return t;
+    }
+    function draw() {
+      var t = totals(), keys = Object.keys(t).sort(function (a, b) { var ia = item(a), ib = item(b); return ((ia && ia.cat) || 'zz').localeCompare((ib && ib.cat) || 'zz') || a.localeCompare(b); }), cat = '', out = '';
+      keys.forEach(function (k) { var it = item(k); var c = it ? it.cat : 'Not in item list'; if (c !== cat) { cat = c; out += '<h3>' + esc(c) + '</h3>'; } out += '<p style="margin:4px 0">• ' + esc(it ? it.item : k) + ': <b>' + esc(fq(t[k].qty, t[k].uom)) + '</b></p>'; });
+      $('#res').innerHTML = out || '<p class="mut">Nothing yet.</p>';
+    }
+    $$('[data-m]').forEach(function (i) { i.oninput = function () { CALC[i.dataset.m] = i.value; keep(LS.calc, CALC); draw(); }; });
+    draw();
+    $('#clr').onclick = function () { if (confirm('Clear all menu quantities?')) { CALC = {}; keep(LS.calc, CALC); vCalc(); } };
+    $$('[data-mk]').forEach(function (b) { b.onclick = function () {
+      var t = totals(), lines = Object.keys(t).filter(function (k) { return item(k); }).map(function (k) { return { item: item(k).item, qty: Math.ceil(t[k].qty) }; });
+      if (!lines.length) { toast('Type some orders first.', 'warn'); return; }
+      view = 'newdr'; vNewDr({ to: b.dataset.mk, lines: lines, note: 'From DR Calculator' }); window.scrollTo(0, 0);
+    }; });
+  }
+
+  /* ---------- stock in by receipt ---------- */
+  function shrink(file, max) {
+    return new Promise(function (ok, no) {
+      var r = new FileReader(); r.onerror = no; r.onload = function () { var im = new Image(); im.onerror = no; im.onload = function () {
+        var s = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * s); c.height = Math.round(im.height * s);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); ok(c.toDataURL('image/jpeg', 0.82)); }; im.src = r.result; }; r.readAsDataURL(file);
+    });
+  }
+  function vStockIn() {
+    if (!D.me.stockIn) return go('home');
+    stockDraft = stockDraft || { photo: '', lines: [], supplier: '', receiptNo: '', total: '' };
+    var sd = stockDraft, last = load('dginv_lastmsg');
+    var h = '<h1>Stock In</h1><p class="mut">Adds to the Stock Room, adds rows to PO JOMU REPORTS (APP STOCK IN tab) and saves the receipt photo.</p>' +
+      '<div class="card"><label for="ph">Receipt photo</label><input id="ph" type="file" accept="image/*" capture="environment" style="min-height:auto">' + (sd.photo ? '<p class="ok">Photo ready.</p><img src="' + sd.photo + '" alt="Receipt photo" style="width:100%;border-radius:10px">' : '') +
+      '<p><button class="btn sm" id="rd" type="button"' + (sd.photo ? '' : ' disabled') + '>Read the receipt</button> <span class="mut">needs internet</span></p></div>' +
+      '<div class="row"><div><label for="sp">Supplier</label><input id="sp" value="' + esc(sd.supplier) + '" placeholder="e.g. KDR"></div><div><label for="rn">Receipt #</label><input id="rn" value="' + esc(sd.receiptNo) + '"></div></div>' +
+      '<div class="card"><h2 style="margin-top:0">Items</h2><p class="mut">Check every line. Fees like parking or gas do not go here.</p>' +
+      sd.lines.map(function (l, i) { var it = item(l.item); return '<div style="border-bottom:1px solid #333;padding:8px 0">' + (l.from ? '<small class="mut">Receipt: ' + esc(l.from) + '</small>' : '') +
+        '<div class="pick"><label for="si' + i + '" class="sr">Item</label><input id="si' + i + '" data-si="' + i + '" value="' + esc(l.item) + '" placeholder="Item"></div>' + (l.item && !it ? '<p class="warn">Not in the item list. Pick one, or add it in More → Add item.</p>' : '') +
+        '<div class="row"><div><label for="sq' + i + '">Qty' + (it ? ' (' + esc(it.uom) + ')' : '') + '</label><input id="sq' + i + '" type="number" inputmode="decimal" step="any" min="0" data-sq="' + i + '" value="' + esc(l.qty) + '"></div><div><label for="sr' + i + '">Unit price ₱</label><input id="sr' + i + '" type="number" inputmode="decimal" step="any" min="0" data-sr="' + i + '" value="' + esc(l.price || '') + '"></div><button type="button" class="x btn red sm" style="flex:0 0 auto;margin-top:34px" data-sx="' + i + '" aria-label="Remove line">×</button></div></div>'; }).join('') +
+      '<p><button class="btn sm" id="sadd" type="button">+ Add line</button></p></div>' +
+      '<div id="se" class="err" hidden role="alert"></div><button class="btn p full" id="sgo">Confirm Stock In</button>' +
+      (last ? '<h2>Last Stock In message</h2><div class="copy" id="lm">' + esc(last) + '</div><p><button class="btn sm" id="cp">Copy</button></p>' : '');
+    shell(h);
+    $('#ph').onchange = function () { var f = this.files[0]; if (!f) return; shrink(f, 1600).then(function (d) { sd.photo = d; vStockIn(); }, function () { toast('Could not open that photo.', 'err'); }); };
+    $('#sp').oninput = function () { sd.supplier = this.value; }; $('#rn').oninput = function () { sd.receiptNo = this.value; };
+    $('#rd').onclick = function () {
+      var b = this; if (!navigator.onLine) { toast('Reading needs internet. You can type the items yourself.', 'warn'); return; }
+      busy(b, 'Reading…');
+      api('invReadReceipt', sd.photo).then(function (r) {
+        if (!r.read) toast('The photo could not be read. Type the items yourself.', 'warn');
+        r.lines.forEach(function (l) { if (!sd.lines.some(function (x) { return x.item === l.item; })) sd.lines.push({ item: l.item, qty: l.qty, price: '', from: l.line }); });
+        if (r.read && !r.lines.length) toast('No items matched. Type them yourself.', 'warn'); vStockIn();
+      }, function (e) { unbusy(b); toast(e.message, 'err'); });
+    };
+    $$('[data-si]').forEach(function (i) { picker(i, function (it) { if (it) { sd.lines[+i.dataset.si].item = it.item; vStockIn(); } }); });
+    $$('[data-sq]').forEach(function (i) { i.oninput = function () { sd.lines[+i.dataset.sq].qty = i.value; }; });
+    $$('[data-sr]').forEach(function (i) { i.oninput = function () { sd.lines[+i.dataset.sr].price = i.value; }; });
+    $$('[data-sx]').forEach(function (b) { b.onclick = function () { sd.lines.splice(+b.dataset.sx, 1); vStockIn(); }; });
+    $('#sadd').onclick = function () { sd.lines.push({ item: '', qty: '', price: '' }); vStockIn(); };
+    if ($('#cp')) $('#cp').onclick = function () { navigator.clipboard && navigator.clipboard.writeText(last).then(function () { toast('Copied.'); }); };
+    $('#sgo').onclick = function () {
+      var e = $('#se'); e.hidden = true;
+      var lines = sd.lines.filter(function (l) { return l.item; }), bad = lines.filter(function (l) { return !item(l.item) || !(+l.qty > 0); })[0];
+      if (!lines.length) { e.textContent = 'Add at least one item.'; e.hidden = false; return; }
+      if (bad) { e.textContent = item(bad.item) ? 'Type the quantity for ' + bad.item + '.' : bad.item + ' is not in the item list.'; e.hidden = false; return; }
+      var f = { supplier: sd.supplier, receiptNo: sd.receiptNo, photo: sd.photo, clientId: cid(), lines: lines.map(function (l) { return { item: item(l.item).item, qty: +l.qty, price: +l.price || 0, from: l.from || '' }; }) };
+      var d = new Date(), md = ('0' + (d.getMonth() + 1)).slice(-2) + '/' + ('0' + d.getDate()).slice(-2) + '/' + d.getFullYear();
+      var msg = md + '\nStock In\n\n' + f.lines.map(function (l) { var it = item(l.item); return it.item.charAt(0).toUpperCase() + it.item.slice(1) + ' - ' + fq(l.qty, it.uom).replace(' g', 'g').replace(' kg', 'kg').replace(' ml', 'ml').replace(' L', 'L'); }).join('\n');
+      keep('dginv_lastmsg', msg);
+      f.lines.forEach(function (l) { var k = 'Stock Room|' + l.item; D.stock[k] = n3((D.stock[k] || 0) + l.qty); }); keep(LS.d, D);
+      try { enqueue('invStockIn', [f], 'Stock In ' + (f.supplier || '')); } catch (x) { e.textContent = x.message; e.hidden = false; return; }
+      stockDraft = null; toast('Stock In saved.'); vStockIn();
+    };
+  }
+
+  /* ---------- more ---------- */
+  function vMore() {
+    var cats = []; D.items.forEach(function (i) { if (cats.indexOf(i.cat) < 0) cats.push(i.cat); });
+    var h = '<h1>More</h1>';
+    if (D.me.addItem) h += '<div class="card"><h2 style="margin-top:0">Add item</h2><label for="an">Item name</label><input id="an" placeholder="e.g. Gochujang">' +
+      '<label for="ac">Category</label><select id="ac"><option value="">Pick…</option>' + cats.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select>' +
+      '<div class="row"><div><label for="au">Unit</label><select id="au"><option value="">Pick…</option>' + ['g', 'ml', 'pcs', 'pack', 'bottle', 'can', 'sachet', 'roll', 'ream', 'order', 'batch'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select></div>' +
+      '<div><label for="ap">Unit per pack</label><input id="ap" type="number" inputmode="decimal" step="any" min="0" placeholder="e.g. 500"></div></div><p class="mut" id="apx">Example: 1 pack = 500 g</p>' +
+      '<div id="ae" class="err" hidden role="alert"></div><button class="btn p full" id="aadd">Add item</button><p class="mut">Needs internet.</p></div>';
+    var bad = Q.filter(function (j) { return j.err; });
+    h += '<div class="card"><h2 style="margin-top:0">Waiting on this phone</h2>' + (Q.length ? '<ul class="list">' + Q.map(function (j) { return '<li><div class="n"><b>' + esc(j.label) + '</b><small>' + esc(new Date(j.at).toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) + (j.err ? ' · <span class="low">Not accepted: ' + esc(j.err) + '</span>' : ' · waiting') + '</small></div>' + (j.err ? '<button class="btn sm red" data-qx="' + j.id + '">Remove</button>' : '') + '</li>'; }).join('') + '</ul>' : '<p class="mut">Nothing waiting. Everything is sent.</p>') +
+      (Q.length ? '<button class="btn sm" id="qs">Send now</button>' : '') + '</div>' +
+      '<div class="card"><button class="btn full" id="rf">Reload items and stock</button><p class="mut">Data from ' + esc(fdt(D.at)) + ' · app v' + VER + '</p><button class="btn red full" id="lo" style="margin-top:10px">Log out</button></div>';
+    shell(h);
+    if ($('#ap')) $('#ap').oninput = $('#au').onchange = function () { $('#apx').textContent = 'Example: 1 pack = ' + ($('#ap').value || 500) + ' ' + ($('#au').value || 'g'); };
+    if ($('#aadd')) $('#aadd').onclick = function () {
+      var b = this, e = $('#ae'); e.hidden = true;
+      var f = { name: $('#an').value.trim(), category: $('#ac').value, uom: $('#au').value, perPack: $('#ap').value };
+      if (!f.name || !f.category || !f.uom) { e.textContent = 'Fill in the item name, category and unit.'; e.hidden = false; return; }
+      if (item(f.name)) { e.textContent = f.name + ' is already in the list.'; e.hidden = false; return; }
+      busy(b, 'Adding…'); api('invAddItem', f).then(function (r) { D.items.push(r.item); keep(LS.d, D); toast(f.name + ' added.'); vMore(); }, function (x) { unbusy(b); e.textContent = x.message; e.hidden = false; });
+    };
+    $$('[data-qx]').forEach(function (b) { b.onclick = function () { if (confirm('Remove this saved action? It will not be sent.')) { Q = Q.filter(function (j) { return j.id !== b.dataset.qx; }); keep(LS.q, Q); vMore(); } }; });
+    if ($('#qs')) $('#qs').onclick = function () { Q.forEach(function (j) { j.err = ''; }); keep(LS.q, Q); flush(); };
+    $('#rf').onclick = function () { var b = this; busy(b, 'Loading…'); refresh(); };
+    $('#lo').onclick = function () { if (Q.length && !confirm(Q.length + ' action(s) are still waiting on this phone. Log out anyway? They stay saved and send after the next login.')) return; if (S) call('logout', [S.token]).catch(function () {}); S = null; keep(LS.s, null); D = null; keep(LS.d, null); render(); };
+  }
+
+  /* ---------- start ---------- */
+  var qp = new URLSearchParams(location.search);
+  if (qp.get('dr')) { view = 'dr'; DEEP = qp.get('dr'); history.replaceState(null, '', location.pathname); }
+  render();
+  if (S && navigator.onLine) { flush(); refresh(true).then(function () { if (view === 'home') render(); }); }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
+})();
