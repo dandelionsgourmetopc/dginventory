@@ -25,7 +25,7 @@ input[type=number]{text-align:right}
 .warn{background:var(--ambbg);color:#ffe2b0;border:1px solid var(--amb);border-radius:10px;padding:10px 12px;margin:10px 0}
 .mut{color:var(--mut);font-size:15px}
 .pill{display:inline-block;padding:3px 10px;border-radius:999px;font:700 14px system-ui;border:1px solid}
-.st-Pending{color:var(--amb);border-color:var(--amb)}.st-Complete,.st-Explained{color:var(--grn);border-color:var(--grn)}.st-Mismatch{color:var(--red);border-color:var(--red)}
+.st-Pending{color:var(--amb);border-color:var(--amb)}.st-Complete,.st-Explained{color:var(--grn);border-color:var(--grn)}.st-Mismatch{color:var(--red);border-color:var(--red)}.st-Cancelled{color:#aaa;border-color:#777}
 .list{list-style:none;margin:0;padding:0}
 .list li{display:flex;gap:10px;align-items:center;padding:12px 4px;border-bottom:1px solid #262626}
 .list li .n{flex:1;min-width:0}.list li .n b{display:block}.list li .n small{color:var(--mut);font-size:14px}
