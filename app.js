@@ -85,11 +85,11 @@
   /* ---------- server ---------- */
   function call(fn, args) {
     var ctl = window.AbortController ? new AbortController() : null, t = setTimeout(function () { ctl && ctl.abort(); }, 60000);
-    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args, pid: '' }), signal: ctl ? ctl.signal : undefined })
+    return fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ fn: fn, args: args, pid: '', dev: window.CDEV ? CDEV.id() : '' }), signal: ctl ? ctl.signal : undefined })
       .then(function (r) { clearTimeout(t); return r.json(); }, function (e) { clearTimeout(t); var x = new Error(navigator.onLine ? 'No reply from the server. Check your internet.' : 'No internet.'); x.net = true; throw x; })
       .then(function (j) { if (j && j.ok) return j.r; var x = new Error((j && j.e) || 'Server error. Please try again.'); if (/session|log in again|logged out/i.test(x.message)) x.auth = true; throw x; });
   }
-  function api(fn) { var a = Array.prototype.slice.call(arguments, 1); return call(fn, [S && S.token].concat(a)).catch(function (e) { if (e.auth) { S = null; keep(LS.s, null); render(); } throw e; }); }
+  function api(fn) { var a = Array.prototype.slice.call(arguments, 1); return call(fn, [S && S.token].concat(a)).catch(function (e) { if (CDEV.isBlocked(e)) { devBlocked(e); throw new Error(CDEV.blockedText(e)); } if (e.auth) { S = null; keep(LS.s, null); render(); } throw e; }); }
 
   /* ---------- offline queue ---------- */
   function enqueue(fn, args, label) { Q.push({ id: cid(), fn: fn, args: args, label: label, at: new Date().toISOString(), err: '' }); if (!keep(LS.q, Q)) { Q.pop(); throw new Error('Phone storage is full. Connect to the internet first.'); } netBar(); flush(); }
@@ -105,6 +105,7 @@
         toast('Sent: ' + job.label); return next();
       }, function (e) {
         if (e.net) throw e;
+        if (CDEV.isBlocked(e)) { devBlocked(e); throw e; }
         if (e.auth) { S = null; keep(LS.s, null); throw e; }
         job.err = e.message; keep(LS.q, Q); return next();
       });
@@ -164,9 +165,9 @@
   }
   window.addEventListener('popstate', function () { if (S) { var p = HIST.pop() || { v: 'home' }; if (view === 'newdr' && draftDR && draftDR.editNo) draftDR = null; view = p.v; curArg = p.a; render(p.a); window.scrollTo(0, 0); } });
   function render(arg) {
-    if (!S) return vLogin();
+    if (!S) { if (DEVBLK) return; return vLogin(); }
     if (!D) { root.innerHTML = SPL ? SPL.replace(/(<span class="m">)[^<]*/, '$1Loading items…') : '<main class="wrap"><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
-    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint, ask: vAsk, inc: vInc, incv: vIncV }[view] || vHome)(arg);
+    ({ devices: vDevices, home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint, ask: vAsk, inc: vInc, incv: vIncV }[view] || vHome)(arg);
   }
 
   /* ---------- login ---------- */
@@ -188,7 +189,7 @@
         S = { token: r.token, name: r.name }; keep(LS.s, S);
         return Promise.all([call('invData', [S.token]), call('invDrList', [S.token, 21])]);
       }).then(function (r) { D = r[0]; DRS = r[1]; keep(LS.d, D); keep(LS.drs, DRS); return loadReqs(); }).then(function () { view = 'home'; render(); flush(); })
-        .catch(function (x) { S = null; keep(LS.s, null); e.textContent = x.message; e.hidden = false; unbusy(b); });
+        .catch(function (x) { if (CDEV.isBlocked(x)) { devBlocked(x); return; } S = null; keep(LS.s, null); e.textContent = x.message; e.hidden = false; unbusy(b); });
     };
   }
 
@@ -936,9 +937,13 @@
   }
 
   /* ---------- more ---------- */
+  /* ---------- company devices (managers) ---------- */
+  function vDevices() { shell('<div id="devbox"></div>'); CDEV.admin($('#devbox'), api, toast); }
+
   function vMore() {
     var cats = []; D.items.forEach(function (i) { if (cats.indexOf(i.cat) < 0) cats.push(i.cat); });
     var h = '<h1>More</h1><div class="card"><button class="btn full" data-go="calc">DR Calculator (menu → ingredients)</button></div>';
+    if (D.me.mgr) h += '<div class="card"><button class="btn full" data-go="devices">📱 Company devices (approve / remove phones)</button></div>';
     if (D.me.addItem) h += '<div class="card"><h2 style="margin-top:0">Add item</h2><label for="an">Item name</label><input id="an" placeholder="e.g. Gochujang">' +
       '<label for="ac">Category</label><select id="ac"><option value="">Pick…</option>' + cats.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select>' +
       '<div class="row"><div><label for="au">Unit</label><select id="au"><option value="">Pick…</option>' + ['g', 'ml', 'pcs', 'pack', 'bottle', 'can', 'sachet', 'roll', 'ream', 'order', 'batch'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select></div>' +
@@ -966,7 +971,11 @@
   /* ---------- start ---------- */
   var qp = new URLSearchParams(location.search);
   if (qp.get('dr')) { view = 'dr'; DEEP = qp.get('dr'); history.replaceState(null, '', location.pathname); }
-  render();
-  if (S && navigator.onLine) { flush(); refresh(true).then(function () { if (view === 'home') render(); }); }
+  /* Company phones only (Jomu, Dec 5, 2026): the phone must be approved by a manager before the login screen shows. */
+  var DEVBLK = false;
+  function startApp() { DEVBLK = false; render(); if (S && navigator.onLine) { flush(); refresh(true).then(function () { if (view === 'home') render(); }); } }
+  function devGate(msg) { DEVBLK = true; CDEV.gate({ app: 'DR', root: root, msg: msg || '', call: call, onOk: function () { startApp(); } }); }
+  function devBlocked(e) { if (S) call('logout', [S.token]).catch(function () {}); S = null; keep(LS.s, null); devGate(CDEV.blockedText(e)); }
+  CDEV.init().then(function () { devGate(''); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () {});
 })();
