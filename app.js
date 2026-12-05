@@ -34,6 +34,8 @@
     q = Math.ceil(q * 100) / 100; if (it.uom === 'g' || it.uom === 'ml') q = Math.ceil(q / 10) * 10; else q = Math.ceil(q);
     return q > 0 ? q : null;
   }
+  function lastOf(loc, name) { var k = loc + '|' + name; return D && D.lastCount && D.lastCount[k] || null; }
+  function lastTxt(loc, it) { var c = lastOf(loc, it.item); return c ? 'last count ' + fq(c.qty, it.uom) + ' · ' + fdt(c.at) + (c.by ? ' · ' + c.by : '') : 'never counted'; }
   function myLocs() { return D && D.me ? D.me.locs : []; }
 
   /* ---------- server ---------- */
@@ -365,7 +367,7 @@
         if (q && (it.item + ' ' + it.cat).toLowerCase().indexOf(q) < 0) return;
         if (it.cat !== cat) { cat = it.cat; out += '<div class="cat">' + esc(cat) + '</div>'; }
         var s = stockOf(loc, it.item), p = per(it);
-        out += '<div class="cnt"><label for="c' + i + '" style="margin:0">' + esc(it.item) + '<br><small class="mut">' + esc(it.uom) + (s !== null ? ' · now ' + esc(fq(s, it.uom)) : ' · not counted yet') + '</small></label><input id="c' + i + '" type="number" inputmode="decimal" step="any" min="0" data-c="' + esc(it.item) + '" value="' + esc(vals[it.item] !== undefined ? vals[it.item] : '') + '" aria-label="Count of ' + esc(it.item) + ' in ' + esc(it.uom) + '">' +
+        out += '<div class="cnt"><label for="c' + i + '" style="margin:0">' + esc(it.item) + '<br><small class="mut">Now (system): <b style="color:#fff">' + esc(s !== null ? fq(s, it.uom) : '—') + '</b><br>' + esc(lastTxt(loc, it)) + '</small></label><input id="c' + i + '" type="number" inputmode="decimal" step="any" min="0" data-c="' + esc(it.item) + '" value="' + esc(vals[it.item] !== undefined ? vals[it.item] : '') + '" aria-label="Count of ' + esc(it.item) + ' in ' + esc(it.uom) + '">' +
           (p ? '<div class="pk"><label for="p' + i + '" style="margin:0;font-weight:400">Packs (1 = ' + p + ' ' + esc(it.uom) + ')</label><input id="p' + i + '" type="number" inputmode="decimal" step="any" min="0" data-pk="' + esc(it.item) + '" data-per="' + p + '"></div>' : '') + '</div>';
       });
       $('#cl').innerHTML = out || '<p class="mut">No items match.</p>';
@@ -378,7 +380,7 @@
       var counts = {}; Object.keys(vals).forEach(function (k) { if (vals[k] !== '' && +vals[k] >= 0) counts[k] = +vals[k]; });
       var n = Object.keys(counts).length; if (!n) { $('#ce').textContent = 'Type at least one count.'; $('#ce').hidden = false; return; }
       if (!confirm('Save ' + n + ' count(s) for ' + loc + '?')) return;
-      Object.keys(counts).forEach(function (k) { D.stock[loc + '|' + k] = counts[k]; }); keep(LS.d, D);
+      D.lastCount = D.lastCount || {}; var at = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19); Object.keys(counts).forEach(function (k) { D.stock[loc + '|' + k] = counts[k]; D.lastCount[loc + '|' + k] = { qty: counts[k], at: at, by: S.name }; }); keep(LS.d, D);
       enqueue('invCount', [{ location: loc, counts: counts, clientId: cid() }], 'Count ' + loc + ' (' + n + ')'); toast('Count saved.'); vCount(loc);
     };
   }
@@ -396,7 +398,7 @@
         var s = stockOf(loc, it.item), p = it.par[loc] || {}, below = s !== null && p.par !== null && p.par !== undefined && s < p.par;
         if (lo && !below) return;
         if (it.cat !== cat) { cat = it.cat; out += '<div class="cat">' + esc(cat) + '</div>'; }
-        out += '<ul class="list"><li><div class="n"><b>' + esc(it.item) + '</b><small>' + (p.par !== null && p.par !== undefined ? 'par ' + esc(fq(p.par, it.uom)) + ' · full ' + esc(fq(p.full, it.uom)) : 'no par set') + (below && p.full ? ' · to DR ' + esc(fq(p.full - s, it.uom)) : '') + '</small></div><span class="q ' + (below ? 'low' : s !== null ? 'good' : '') + '">' + (s === null ? '—' : (below ? '🔴 ' : '') + esc(fq(s, it.uom))) + '</span></li></ul>';
+        out += '<ul class="list"><li><div class="n"><b>' + esc(it.item) + '</b><small>' + (p.par !== null && p.par !== undefined ? 'par ' + esc(fq(p.par, it.uom)) + ' · full ' + esc(fq(p.full, it.uom)) : 'no par set') + (below && p.full ? ' · to DR ' + esc(fq(p.full - s, it.uom)) : '') + '<br>' + esc(lastTxt(loc, it)) + '</small></div><span class="q ' + (below ? 'low' : s !== null ? 'good' : '') + '">' + (s === null ? '—' : (below ? '🔴 ' : '') + esc(fq(s, it.uom))) + '</span></li></ul>';
       });
       $('#sl').innerHTML = out || '<p class="mut">Nothing to show.</p>';
     }
