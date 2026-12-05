@@ -2,10 +2,10 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.2';
+  var VER = '1.3';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
-  var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null;
+  var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] };
 
   /* ---------- small helpers ---------- */
   function load(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
@@ -57,6 +57,7 @@
       return call(job.fn, [S.token].concat(job.args)).then(function (r) {
         Q = Q.filter(function (j) { return j.id !== job.id; }); keep(LS.q, Q);
         if (job.fn === 'invStockIn' && r && r.message) { keep('dginv_lastmsg', r.message); }
+        if (job.fn === 'invStockIn' && r && r.pending) loadReqs().then(function () { if (view === 'stockin' || view === 'home') render(); });
         toast('Sent: ' + job.label); return next();
       }, function (e) {
         if (e.net) throw e;
@@ -80,16 +81,18 @@
     if (!S) return Promise.resolve();
     return Promise.all([api('invData'), api('invDrList', 21)]).then(function (r) {
       D = r[0]; DRS = r[1]; keep(LS.d, D); keep(LS.drs, DRS);
-      if (!quiet) render();
+      return loadReqs().then(function () { if (!quiet) render(); });
     }).catch(function (e) { if (!quiet) toast(e.message, 'err'); });
   }
+
+  function loadReqs() { return api('invStockInReqs').then(function (r) { REQ = r; keep('dginv_req', REQ); }, function () {}); }
 
   /* ---------- shell ---------- */
   function tabs() {
     var t = [['home', 'Home'], ['drs', 'DRs']];
     if (myLocs().indexOf('Stock Room') >= 0) t.push(['newdr', 'New DR']);
     t.push(['count', 'Count'], ['stock', 'Stock'], ['calc', 'Calculator']);
-    if (D && D.me && D.me.stockIn) t.push(['stockin', 'Stock In']);
+    t.push(['stockin', D && D.me && D.me.stockIn && REQ.pending.length ? 'Stock In (' + REQ.pending.length + ')' : 'Stock In']);
     t.push(['more', 'More']);
     return t;
   }
@@ -116,7 +119,7 @@
   function render(arg) {
     if (!S) return vLogin();
     if (!D) { root.innerHTML = '<main class="wrap"><div class="hero"><img src="logo.png" alt="Dandelions Gourmet"></div><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
-    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr }[view] || vHome)(arg);
+    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq }[view] || vHome)(arg);
   }
 
   /* ---------- login ---------- */
@@ -137,7 +140,7 @@
         if (r.must) throw new Error('Please change your PIN first in the Time Clock app, then come back.');
         S = { token: r.token, name: r.name }; keep(LS.s, S);
         return Promise.all([call('invData', [S.token]), call('invDrList', [S.token, 21])]);
-      }).then(function (r) { D = r[0]; DRS = r[1]; keep(LS.d, D); keep(LS.drs, DRS); view = 'home'; render(); flush(); })
+      }).then(function (r) { D = r[0]; DRS = r[1]; keep(LS.d, D); keep(LS.drs, DRS); return loadReqs(); }).then(function () { view = 'home'; render(); flush(); })
         .catch(function (x) { S = null; keep(LS.s, null); e.textContent = x.message; e.hidden = false; unbusy(b); });
     };
   }
@@ -149,11 +152,48 @@
     locs.forEach(function (l) { D.items.forEach(function (it) { var s = stockOf(l, it.item), p = it.par[l] && it.par[l].par; if (s !== null && p !== null && s < p) low++; }); });
     var h = '<h1>Hi, ' + esc(S.name.split(' ')[0]) + '</h1><p class="mut">Your locations: ' + esc(locs.join(', ')) + '</p>' +
       '<div class="kpi"><div><b>' + pend.length + '</b>DR to receive</div><div><b>' + mm.length + '</b>Mismatch</div><div><b>' + low + '</b>Below par</div></div>';
+    if (D.me.stockIn && REQ.pending.length) h += '<h2>Stock In to approve</h2>' + reqItems(REQ.pending);
     if (pend.length) h += '<h2>To receive</h2>' + drItems(pend);
     if (mm.length) h += '<h2>Needs IR</h2>' + drItems(mm);
     h += '<div class="row" style="margin-top:16px">' + (locs.indexOf('Stock Room') >= 0 ? '<button class="btn p" data-go="newdr">New DR</button>' : '') + '<button class="btn" data-go="count">Daily count</button><button class="btn" data-go="stock">Stock</button></div>';
-    shell(h); bindDrItems(); $$('[data-go]').forEach(function (b) { b.onclick = function () { go(b.dataset.go); }; });
+    shell(h); bindDrItems(); bindReqItems(); $$('[data-go]').forEach(function (b) { b.onclick = function () { go(b.dataset.go); }; });
   }
+  function reqItems(list) {
+    if (!list.length) return '<p class="mut">None.</p>';
+    return '<ul class="list">' + list.map(function (r) { return '<li><div class="n"><b>' + esc(r.id) + (r.supplier ? ' · ' + esc(r.supplier) : '') + '</b><small>' + esc(fdt(r.time)) + ' · ' + r.lines.length + ' item(s) · by ' + esc(r.by) + '</small></div><span class="pill st-' + esc(r.status === 'Approved' ? 'Complete' : r.status === 'Rejected' ? 'Mismatch' : 'Pending') + '">' + esc(r.status) + '</span><button class="btn sm" data-rq="' + esc(r.id) + '">Open</button></li>'; }).join('') + '</ul>';
+  }
+  function bindReqItems() { $$('[data-rq]').forEach(function (b) { b.onclick = function () { go('req', b.dataset.rq); }; }); }
+  function findReq(id) { return REQ.pending.concat(REQ.recent).filter(function (r) { return r.id === id; })[0]; }
+
+  /* one stock in request: approvers can change amounts, then approve or reject */
+  function vReq(id) {
+    var r = findReq(id); if (!r) return go('stockin');
+    var can = D.me.stockIn && r.status === 'Pending', L = r.lines.map(function (l) { return { item: l.item, qty: l.qty, price: l.price, from: l.from }; });
+    var h = '<h1>' + esc(r.id) + '</h1><p><span class="pill st-' + esc(r.status === 'Approved' ? 'Complete' : r.status === 'Rejected' ? 'Mismatch' : 'Pending') + '">' + esc(r.status) + '</span></p>' +
+      '<p class="mut">Sent by <b style="color:#fff">' + esc(r.by) + '</b> · ' + esc(fdt(r.time)) + (r.supplier ? '<br>Supplier: ' + esc(r.supplier) : '') + (r.receiptNo ? ' · Receipt # ' + esc(r.receiptNo) : '') + (r.note ? '<br>Note: ' + esc(r.note) : '') +
+      (r.decidedBy ? '<br>' + esc(r.status) + ' by ' + esc(r.decidedBy) + ' · ' + esc(fdt(r.decidedAt)) : '') + '</p>' +
+      (r.photo ? '<p><a class="btn sm" href="' + esc(r.photo) + '" target="_blank" rel="noopener">Open receipt photo</a></p>' : '<p class="mut">No receipt photo.</p>') +
+      '<div class="card"><h2 style="margin-top:0">Items</h2>' + L.map(function (l, i) { var it = item(l.item) || { uom: '' };
+        return '<div class="ln" style="grid-template-columns:1fr 130px"><div><b>' + esc(l.item) + '</b><br><small class="mut">stock room now ' + esc(stockOf('Stock Room', l.item) === null ? '—' : fq(stockOf('Stock Room', l.item), it.uom)) + (l.price ? ' · ₱' + esc(l.price) + ' each' : '') + '</small></div>' +
+          (can ? '<label class="sr" for="rq' + i + '">Quantity of ' + esc(l.item) + '</label><input id="rq' + i + '" type="number" inputmode="decimal" step="any" min="0" data-rqi="' + i + '" value="' + esc(l.qty) + '">' : '<b style="text-align:right">' + esc(fq(l.qty, it.uom)) + '</b>') + '</div>'; }).join('') + '</div>' +
+      (can ? '<div id="re" class="err" hidden role="alert"></div><button class="btn p full" id="rok">Approve and stock in</button><button class="btn red full" id="rno" style="margin-top:10px">Reject</button><p class="mut">Needs internet. Approving adds the items to the Stock Room and the PO sheet.</p>' : '');
+    shell(h);
+    if (!can) return;
+    $$('[data-rqi]').forEach(function (i) { i.oninput = function () { L[+i.dataset.rqi].qty = i.value; }; });
+    function decide(ok) {
+      var e = $('#re'); e.hidden = true;
+      if (!navigator.onLine) { e.textContent = 'Approving needs internet.'; e.hidden = false; return; }
+      var bad = L.filter(function (l) { return !(+l.qty > 0); })[0]; if (ok && bad) { e.textContent = 'Type the quantity for ' + bad.item + '.'; e.hidden = false; return; }
+      var note = ''; if (!ok) { note = prompt('Why reject? (the employee will see this)') || ''; if (!note.trim()) return; }
+      var b = ok ? $('#rok') : $('#rno'); busy(b, ok ? 'Approving…' : 'Rejecting…');
+      api('invStockInDecide', r.id, ok, { lines: ok ? L.map(function (l) { return { item: l.item, qty: +l.qty, price: +l.price || 0, from: l.from || '' }; }) : [], note: note }).then(function (x) {
+        if (x.message) keep('dginv_lastmsg', x.message);
+        toast(ok ? 'Approved. Stock added.' : 'Request rejected.'); refresh(true).then(function () { go('stockin'); });
+      }, function (x) { unbusy(b); e.textContent = x.message; e.hidden = false; });
+    }
+    $('#rok').onclick = function () { decide(true); }; $('#rno').onclick = function () { decide(false); };
+  }
+
   function drItems(list) {
     if (!list.length) return '<p class="mut">None.</p>';
     return '<ul class="list">' + list.map(function (d) { return '<li><div class="n"><b>' + esc(d.drNo) + ' · ' + esc(d.from) + ' → ' + esc(d.to) + '</b><small>' + esc(fdt(d.createdAt)) + ' · ' + d.lines.length + ' item(s) · by ' + esc(d.createdBy) + '</small></div><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span><button class="btn sm" data-dr="' + esc(d.drNo) + '">Open</button></li>'; }).join('') + '</ul>';
@@ -444,10 +484,11 @@
     });
   }
   function vStockIn() {
-    if (!D.me.stockIn) return go('home');
+    var mgr = D.me.stockIn;
     stockDraft = stockDraft || { photo: '', lines: [], supplier: '', receiptNo: '', total: '' };
     var sd = stockDraft, last = load('dginv_lastmsg');
-    var h = '<h1>Stock In</h1><p class="mut">Adds to the Stock Room, adds rows to PO JOMU REPORTS (APP STOCK IN tab) and saves the receipt photo.</p>' +
+    var h = '<h1>Stock In</h1>' + (mgr ? (REQ.pending.length ? '<div class="card"><h2 style="margin-top:0">Waiting for your approval (' + REQ.pending.length + ')</h2>' + reqItems(REQ.pending) + '</div>' : '') + '<p class="mut">Adds to the Stock Room, adds rows to PO JOMU REPORTS (APP STOCK IN tab) and saves the receipt photo.</p>'
+        : '<p class="warn">Your Stock In goes to Jomu or Kacho for approval. The stock is added only after they approve it.</p>' + (REQ.pending.length || REQ.recent.length ? '<div class="card"><h2 style="margin-top:0">My requests</h2>' + reqItems(REQ.pending.concat(REQ.recent).slice(0, 8)) + '</div>' : '')) +
       '<div class="card"><label for="ph">Receipt photo</label><input id="ph" type="file" accept="image/*" capture="environment" style="min-height:auto">' + (sd.photo ? '<p class="ok">Photo ready.</p><img src="' + sd.photo + '" alt="Receipt photo" style="width:100%;border-radius:10px">' : '') +
       '<p><button class="btn sm" id="rd" type="button"' + (sd.photo ? '' : ' disabled') + '>Read the receipt</button> <span class="mut">needs internet</span></p></div>' +
       '<div class="row"><div><label for="sp">Supplier</label><input id="sp" value="' + esc(sd.supplier) + '" placeholder="e.g. KDR"></div><div><label for="rn">Receipt #</label><input id="rn" value="' + esc(sd.receiptNo) + '"></div></div>' +
@@ -456,9 +497,9 @@
         '<div class="pick"><label for="si' + i + '" class="sr">Item</label><input id="si' + i + '" data-si="' + i + '" value="' + esc(l.item) + '" placeholder="Item"></div>' + (l.item && !it ? '<p class="warn">Not in the item list. Pick one, or add it in More → Add item.</p>' : '') +
         '<div class="row"><div><label for="sq' + i + '">Qty' + (it ? ' (' + esc(it.uom) + ')' : '') + '</label><input id="sq' + i + '" type="number" inputmode="decimal" step="any" min="0" data-sq="' + i + '" value="' + esc(l.qty) + '"></div><div><label for="sr' + i + '">Unit price ₱</label><input id="sr' + i + '" type="number" inputmode="decimal" step="any" min="0" data-sr="' + i + '" value="' + esc(l.price || '') + '"></div><button type="button" class="x btn red sm" style="flex:0 0 auto;margin-top:34px" data-sx="' + i + '" aria-label="Remove line">×</button></div></div>'; }).join('') +
       '<p><button class="btn sm" id="sadd" type="button">+ Add line</button></p></div>' +
-      '<div id="se" class="err" hidden role="alert"></div><button class="btn p full" id="sgo">Confirm Stock In</button>' +
-      (last ? '<h2>Last Stock In message</h2><div class="copy" id="lm">' + esc(last) + '</div><p><button class="btn sm" id="cp">Copy</button></p>' : '');
-    shell(h);
+      '<div id="se" class="err" hidden role="alert"></div><button class="btn p full" id="sgo">' + (mgr ? 'Confirm Stock In' : 'Send for approval') + '</button>' +
+      (last && mgr ? '<h2>Last Stock In message</h2><div class="copy" id="lm">' + esc(last) + '</div><p><button class="btn sm" id="cp">Copy</button></p>' : '');
+    shell(h); bindReqItems();
     $('#ph').onchange = function () { var f = this.files[0]; if (!f) return; shrink(f, 1600).then(function (d) { sd.photo = d; vStockIn(); }, function () { toast('Could not open that photo.', 'err'); }); };
     $('#sp').oninput = function () { sd.supplier = this.value; }; $('#rn').oninput = function () { sd.receiptNo = this.value; };
     $('#rd').onclick = function () {
@@ -484,10 +525,14 @@
       var f = { supplier: sd.supplier, receiptNo: sd.receiptNo, photo: sd.photo, clientId: cid(), lines: lines.map(function (l) { return { item: item(l.item).item, qty: +l.qty, price: +l.price || 0, from: l.from || '' }; }) };
       var d = new Date(), md = ('0' + (d.getMonth() + 1)).slice(-2) + '/' + ('0' + d.getDate()).slice(-2) + '/' + d.getFullYear();
       var msg = md + '\nStock In\n\n' + f.lines.map(function (l) { var it = item(l.item); return it.item.charAt(0).toUpperCase() + it.item.slice(1) + ' - ' + fq(l.qty, it.uom).replace(' g', 'g').replace(' kg', 'kg').replace(' ml', 'ml').replace(' L', 'L'); }).join('\n');
-      keep('dginv_lastmsg', msg);
-      f.lines.forEach(function (l) { var k = 'Stock Room|' + l.item; D.stock[k] = n3((D.stock[k] || 0) + l.qty); }); keep(LS.d, D);
-      try { enqueue('invStockIn', [f], 'Stock In ' + (f.supplier || '')); } catch (x) { e.textContent = x.message; e.hidden = false; return; }
-      stockDraft = null; toast('Stock In saved.'); vStockIn();
+      if (mgr) {
+        keep('dginv_lastmsg', msg);
+        f.lines.forEach(function (l) { var k = 'Stock Room|' + l.item; D.stock[k] = n3((D.stock[k] || 0) + l.qty); }); keep(LS.d, D);
+      } else {
+        REQ.pending.unshift({ id: '(sending) ' + f.clientId.slice(-5), time: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), by: S.name, supplier: f.supplier, receiptNo: f.receiptNo, lines: f.lines, status: 'Pending' }); keep('dginv_req', REQ);
+      }
+      try { enqueue('invStockIn', [f], (mgr ? 'Stock In ' : 'Stock In request ') + (f.supplier || '')); } catch (x) { e.textContent = x.message; e.hidden = false; return; }
+      stockDraft = null; toast(mgr ? 'Stock In saved.' : 'Sent to Jomu / Kacho for approval.'); vStockIn();
     };
   }
 
@@ -516,7 +561,7 @@
     $$('[data-qx]').forEach(function (b) { b.onclick = function () { if (confirm('Remove this saved action? It will not be sent.')) { Q = Q.filter(function (j) { return j.id !== b.dataset.qx; }); keep(LS.q, Q); vMore(); } }; });
     if ($('#qs')) $('#qs').onclick = function () { Q.forEach(function (j) { j.err = ''; }); keep(LS.q, Q); flush(); };
     $('#rf').onclick = function () { var b = this; busy(b, 'Loading…'); refresh(); };
-    $('#lo').onclick = function () { if (Q.length && !confirm(Q.length + ' action(s) are still waiting on this phone. Log out anyway? They stay saved and send after the next login.')) return; if (S) call('logout', [S.token]).catch(function () {}); S = null; keep(LS.s, null); D = null; keep(LS.d, null); render(); };
+    $('#lo').onclick = function () { if (Q.length && !confirm(Q.length + ' action(s) are still waiting on this phone. Log out anyway? They stay saved and send after the next login.')) return; if (S) call('logout', [S.token]).catch(function () {}); S = null; keep(LS.s, null); D = null; keep(LS.d, null); REQ = { pending: [], recent: [] }; keep('dginv_req', null); render(); };
   }
 
   /* ---------- start ---------- */
