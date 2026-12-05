@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.3';
+  var VER = '1.4';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
   var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] };
@@ -36,6 +36,50 @@
   }
   function lastOf(loc, name) { var k = loc + '|' + name; return D && D.lastCount && D.lastCount[k] || null; }
   function lastTxt(loc, it) { var c = lastOf(loc, it.item); return c ? 'last count ' + fq(c.qty, it.uom) + ' · ' + fdt(c.at) + (c.by ? ' · ' + c.by : '') : 'never counted'; }
+  var BCOL = { 'Stock Room': '#f0b43c', LP: '#c1121f', Bacoor: '#2b9348', Dasma: '#6a2c91' };
+  function bc(loc) { return ' b-' + String(loc || '').replace(/\s+/g, ''); }
+
+  /* Name + signature sheet: every save asks who is doing it and for a drawn signature. Resolves {name, sig} or null. */
+  function signSheet(o) {
+    return new Promise(function (res) {
+      var loc = o.loc || 'Stock Room', key = 'dginv_who_' + loc;
+      var names = ((D.names && D.names[loc]) || []).slice(); if (S && S.name && names.indexOf(S.name) < 0) names.unshift(S.name);
+      var last = load(key), prev = document.activeElement;
+      var w = document.createElement('div'); w.className = 'sheet'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true'); w.setAttribute('aria-labelledby', 'shT');
+      w.innerHTML = '<div class="sheetIn"><h2 id="shT" style="margin-top:0">' + esc(o.title || 'Sign to save') + '</h2>' + (o.sub ? '<p class="mut">' + esc(o.sub) + '</p>' : '') +
+        '<label for="shN">Your name</label><select id="shN"><option value="">Piliin ang pangalan…</option>' + names.map(function (n) { return '<option' + (n === last ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '<option value="__add">+ Add my name</option></select>' +
+        '<div id="shA" hidden><label for="shAN">Your full name</label><input id="shAN" autocomplete="name" placeholder="e.g. Ana Reyes"><p class="mut">It will be added to the list for ' + esc(loc) + '.</p></div>' +
+        '<label for="shC">Signature (pirma)</label><canvas class="sig" id="shC" aria-label="Signature pad: sign with your finger"></canvas><p><button class="btn sm" id="shX" type="button">Ulitin ang pirma</button></p>' +
+        '<div id="shE" class="err" hidden role="alert"></div><div class="row"><button class="btn" id="shCancel" type="button">Cancel</button><button class="btn p" id="shOk" type="button">' + esc(o.ok || 'Sign & save') + '</button></div></div>';
+      document.body.appendChild(w); document.body.style.overflow = 'hidden';
+      var sel = $('#shN', w), add = $('#shA', w), c = $('#shC', w), x = c.getContext('2d'), drew = false, down = false;
+      function size() { var r = c.getBoundingClientRect(); c.width = Math.round(r.width * 2); c.height = Math.round(r.height * 2); x.lineWidth = 5; x.lineCap = 'round'; x.lineJoin = 'round'; x.strokeStyle = '#000'; drew = false; }
+      size();
+      function pt(e) { var r = c.getBoundingClientRect(); return [(e.clientX - r.left) * 2, (e.clientY - r.top) * 2]; }
+      c.onpointerdown = function (e) { down = true; c.setPointerCapture(e.pointerId); var q = pt(e); x.beginPath(); x.moveTo(q[0], q[1]); };
+      c.onpointermove = function (e) { if (!down) return; var q = pt(e); x.lineTo(q[0], q[1]); x.stroke(); drew = true; };
+      c.onpointerup = c.onpointercancel = function () { down = false; };
+      $('#shX', w).onclick = size;
+      sel.onchange = function () { add.hidden = sel.value !== '__add'; if (!add.hidden) $('#shAN', w).focus(); };
+      function close(v) { w.remove(); document.body.style.overflow = ''; if (prev && prev.focus) try { prev.focus(); } catch (e) {} res(v); }
+      $('#shCancel', w).onclick = function () { close(null); };
+      w.onkeydown = function (e) { if (e.key === 'Escape') close(null); };
+      $('#shOk', w).onclick = function () {
+        var er = $('#shE', w), name = sel.value === '__add' ? $('#shAN', w).value.trim().replace(/\s+/g, ' ') : sel.value; er.hidden = true;
+        if (!name || name.length < 2) { er.textContent = 'Piliin o i-type ang pangalan mo.'; er.hidden = false; return; }
+        if (!drew) { er.textContent = 'Pumirma muna bago i-save.'; er.hidden = false; return; }
+        var o2 = document.createElement('canvas'); o2.width = 360; o2.height = Math.round(360 * c.height / c.width); var g = o2.getContext('2d'); g.drawImage(c, 0, 0, o2.width, o2.height);
+        var sig = o2.toDataURL('image/png');
+        if (sig.length > 45000) { g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#fff'; g.fillRect(0, 0, o2.width, o2.height); sig = o2.toDataURL('image/jpeg', 0.6); }
+        if (sel.value === '__add') {
+          D.names = D.names || {}; D.names[loc] = (D.names[loc] || []).concat([name]); keep(LS.d, D);
+          try { enqueue('invAddName', [loc, name], 'Add name ' + name); } catch (e2) {}
+        }
+        keep(key, name); close({ name: name, sig: sig });
+      };
+      setTimeout(function () { sel.focus(); }, 30);
+    });
+  }
   function myLocs() { return D && D.me ? D.me.locs : []; }
 
   /* ---------- server ---------- */
@@ -119,7 +163,7 @@
   function render(arg) {
     if (!S) return vLogin();
     if (!D) { root.innerHTML = '<main class="wrap"><div class="hero"><img src="logo.png" alt="Dandelions Gourmet"></div><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
-    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq }[view] || vHome)(arg);
+    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint }[view] || vHome)(arg);
   }
 
   /* ---------- login ---------- */
@@ -185,18 +229,19 @@
       if (!navigator.onLine) { e.textContent = 'Approving needs internet.'; e.hidden = false; return; }
       var bad = L.filter(function (l) { return !(+l.qty > 0); })[0]; if (ok && bad) { e.textContent = 'Type the quantity for ' + bad.item + '.'; e.hidden = false; return; }
       var note = ''; if (!ok) { note = prompt('Why reject? (the employee will see this)') || ''; if (!note.trim()) return; }
-      var b = ok ? $('#rok') : $('#rno'); busy(b, ok ? 'Approving…' : 'Rejecting…');
-      api('invStockInDecide', r.id, ok, { lines: ok ? L.map(function (l) { return { item: l.item, qty: +l.qty, price: +l.price || 0, from: l.from || '' }; }) : [], note: note }).then(function (x) {
+      var b = ok ? $('#rok') : $('#rno');
+      signSheet({ title: 'Sign to ' + (ok ? 'approve ' : 'reject ') + r.id, loc: 'Stock Room', ok: ok ? 'Sign & approve' : 'Sign & reject' }).then(function (sg) { if (!sg) return; busy(b, ok ? 'Approving…' : 'Rejecting…');
+      api('invStockInDecide', r.id, ok, { sign: sg, lines: ok ? L.map(function (l) { return { item: l.item, qty: +l.qty, price: +l.price || 0, from: l.from || '' }; }) : [], note: note }).then(function (x) {
         if (x.message) keep('dginv_lastmsg', x.message);
         toast(ok ? 'Approved. Stock added.' : 'Request rejected.'); refresh(true).then(function () { go('stockin'); });
-      }, function (x) { unbusy(b); e.textContent = x.message; e.hidden = false; });
+      }, function (x) { unbusy(b); e.textContent = x.message; e.hidden = false; }); });
     }
     $('#rok').onclick = function () { decide(true); }; $('#rno').onclick = function () { decide(false); };
   }
 
   function drItems(list) {
     if (!list.length) return '<p class="mut">None.</p>';
-    return '<ul class="list">' + list.map(function (d) { return '<li><div class="n"><b>' + esc(d.drNo) + ' · ' + esc(d.from) + ' → ' + esc(d.to) + '</b><small>' + esc(fdt(d.createdAt)) + ' · ' + d.lines.length + ' item(s) · by ' + esc(d.createdBy) + '</small></div><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span><button class="btn sm" data-dr="' + esc(d.drNo) + '">Open</button></li>'; }).join('') + '</ul>';
+    return '<ul class="list">' + list.map(function (d) { return '<li class="brl' + bc(d.to) + '"><div class="n"><b>' + esc(d.drNo) + ' · ' + esc(d.from) + ' → <span class="brt' + bc(d.to) + '">' + esc(d.to) + '</span></b><small>' + esc(fdt(d.createdAt)) + ' · ' + d.lines.length + ' item(s) · by ' + esc(d.createdBy) + '</small></div><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span><button class="btn sm" data-dr="' + esc(d.drNo) + '">Open</button></li>'; }).join('') + '</ul>';
   }
   function bindDrItems() { $$('[data-dr]').forEach(function (b) { b.onclick = function () { go('dr', b.dataset.dr); }; }); }
 
@@ -209,67 +254,118 @@
     no = no || DEEP; DEEP = ''; if (!no) return go('home');
     var d = DRS.filter(function (x) { return x.drNo === no; })[0];
     if (!d) { shell('<p>Loading ' + esc(no) + '…</p>'); api('invDrGet', no).then(function (x) { DRS.unshift(x); keep(LS.drs, DRS); vDr(no); }, function (e) { shell('<div class="err">' + esc(e.message) + '</div>'); }); return; }
-    var canRecv = d.status === 'Pending' && (myLocs().indexOf(d.to) >= 0), h = '<h1>' + esc(d.drNo) + '</h1><p><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span> ' + esc(d.from) + ' → <b>' + esc(d.to) + '</b></p>' +
-      '<p class="mut">Made ' + esc(fdt(d.createdAt)) + ' by ' + esc(d.createdBy) + (d.receivedBy ? ' · received by ' + esc(d.receivedBy) + ' ' + esc(fdt(d.receivedAt)) : '') + (d.irBy ? ' · IR by ' + esc(d.irBy) : '') + '</p>' + (d.note ? '<p>Note: ' + esc(d.note) + '</p>' : '');
+    var sending = /^\(sending\)/.test(d.drNo), canRecv = d.status === 'Pending' && !sending && (myLocs().indexOf(d.to) >= 0), tol = D.tol === undefined ? 20 : D.tol;
+    var h = '<h1>' + esc(d.drNo) + '</h1><p><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span> ' + esc(d.from) + ' → <b class="brt' + bc(d.to) + '">' + esc(d.to) + '</b></p>' +
+      (sending ? '' : '<p><button class="btn sm" id="prt" type="button">🖨 Print / PDF</button></p>') +
+      '<p class="mut">Made ' + esc(fdt(d.createdAt)) + ' by ' + esc(d.createdBy) + (d.receivedBy ? ' · received by ' + esc(d.receivedBy) + ' ' + esc(fdt(d.receivedAt)) : '') + (d.irBy ? ' · IR by ' + esc(d.irBy) : '') + (d.notedBy ? ' · noted by ' + esc(d.notedBy) : '') + '</p>' + (d.note ? '<p>Note: ' + esc(d.note) + '</p>' : '');
     if (canRecv) {
-      h += '<div class="card"><h2 style="margin-top:0">Receive</h2><p>Count each item that arrived and type the amount. Type 0 if it did not arrive.</p>' +
+      h += '<div class="card"><h2 style="margin-top:0">Receive</h2><p>Count each item that arrived and type the amount. Type 0 if it did not arrive.</p><p class="mut">Weighed items (g / ml) within ' + tol + ' g/ml of what was sent count as sent. Items in pcs must match exactly.</p>' +
         d.lines.map(function (l, i) { return '<div class="cnt"><label for="rv' + i + '" style="margin:0">' + esc(l.item) + '<br><small class="mut">sent ' + esc(fq(l.sent, l.uom)) + '</small></label><input id="rv' + i + '" type="number" inputmode="decimal" step="any" min="0" data-item="' + esc(l.item) + '" aria-label="Received ' + esc(l.item) + ' in ' + esc(l.uom) + '"></div>'; }).join('') +
         '<div id="re" class="err" hidden role="alert"></div><button class="btn p full" id="rcv" style="margin-top:14px">Save what arrived</button></div>';
     } else {
-      h += '<ul class="list">' + d.lines.map(function (l) { return '<li><div class="n"><b>' + esc(l.item) + '</b><small>sent ' + esc(fq(l.sent, l.uom)) + (l.received !== null ? ' · received ' + esc(fq(l.received, l.uom)) : '') + (l.reason ? ' · ' + esc(l.reason) + ': ' + esc(l.explain) : '') + '</small></div>' + (l.diff ? '<span class="q low">' + (l.diff > 0 ? '+' : '') + esc(n3(l.diff)) + '</span>' : (l.received !== null ? '<span class="q good">✓</span>' : '')) + '</li>'; }).join('') + '</ul>';
+      h += '<ul class="list">' + d.lines.map(function (l) { return '<li><div class="n"><b>' + esc(l.item) + '</b><small>sent ' + esc(fq(l.sent, l.uom)) + (l.received !== null ? ' · received ' + esc(fq(l.received, l.uom)) : '') + (l.weighed !== null && l.weighed !== undefined ? ' (weighed ' + esc(fq(l.weighed, l.uom)) + ', within ' + tol + ')' : '') + (l.reason ? ' · ' + esc(l.reason) + ': ' + esc(l.explain) : '') + '</small></div>' + (l.diff ? '<span class="q low">' + (l.diff > 0 ? '+' : '') + esc(n3(l.diff)) + '</span>' : (l.received !== null ? '<span class="q good">✓</span>' : '')) + '</li>'; }).join('') + '</ul>';
     }
-    if (d.status === 'Mismatch') h += irForm(d);
-    var mgrAct = D.me.mgr && d.status === 'Pending' && !/^\(sending\)/.test(d.drNo);
+    if (d.status === 'Mismatch') h = h.replace('<ul class="list">', irForm(d) + '<h2>Items</h2><ul class="list">');
+    var mgrAct = D.me.mgr && d.status === 'Pending' && !sending;
+    var canNote = D.me.mgr && !sending && !d.notedBy && d.status !== 'Cancelled' && d.status !== 'Pending';
+    if (canNote) h += '<div class="card"><h2 style="margin-top:0">Manager</h2><button class="btn p" id="nt1">Note &amp; sign this DR</button><p class="mut">Fills “Noted by (manager)” on the printout. Needs internet.</p></div>';
     if (mgrAct) h += '<div class="card"><h2 style="margin-top:0">Manager</h2><div class="row"><button class="btn" id="ed">Edit / add / remove items</button><button class="btn red" id="cx">Cancel DR</button></div><p class="mut">Only while the branch has not received it. Needs internet.</p></div>';
     shell(h);
+    if ($('#prt')) $('#prt').onclick = function () { go('print', d.drNo); };
+    if (canNote) $('#nt1').onclick = function () {
+      var b = this; if (!navigator.onLine) { toast('Needs internet.', 'warn'); return; }
+      signSheet({ title: 'Sign as manager (noted by)', sub: d.drNo, loc: d.to }).then(function (sg) { if (!sg) return; busy(b, 'Saving…');
+        api('invDrNote', d.drNo, sg).then(function (x) { DRS = DRS.map(function (y) { return y.drNo === x.drNo ? x : y; }); keep(LS.drs, DRS); toast('Noted and signed.'); vDr(d.drNo); }, function (x) { unbusy(b); toast(x.message, 'err'); }); });
+    };
     if (mgrAct) {
       $('#ed').onclick = function () { draftDR = { editNo: d.drNo, to: d.to, note: '', lines: d.lines.map(function (l) { return { item: l.item, qty: l.sent }; }) }; go('newdr', draftDR); };
       $('#cx').onclick = function () {
         var why = prompt('Cancel ' + d.drNo + '? The items go back to the stock room count.\nReason (optional):', ''); if (why === null) return;
-        var b = this; busy(b, 'Cancelling…');
-        api('invDrCancel', d.drNo, why).then(function (x) { DRS = DRS.map(function (y) { return y.drNo === x.drNo ? x : y; }); keep(LS.drs, DRS); toast(d.drNo + ' cancelled.'); refresh(true); vDr(d.drNo); }, function (x) { unbusy(b); toast(x.message, 'err'); });
+        var b = this;
+        signSheet({ title: 'Sign to cancel ' + d.drNo, loc: 'Stock Room', ok: 'Sign & cancel DR' }).then(function (sg) { if (!sg) return; busy(b, 'Cancelling…');
+          api('invDrCancel', d.drNo, why, sg).then(function (x) { DRS = DRS.map(function (y) { return y.drNo === x.drNo ? x : y; }); keep(LS.drs, DRS); toast(d.drNo + ' cancelled.'); refresh(true); vDr(d.drNo); }, function (x) { unbusy(b); toast(x.message, 'err'); }); });
       };
     }
     if (canRecv) $('#rcv').onclick = function () {
       var recv = {}, bad = '';
       $$('[data-item]').forEach(function (i) { if (i.value === '' || +i.value < 0) bad = bad || i.dataset.item; recv[i.dataset.item] = +i.value; });
       if (bad) { $('#re').textContent = 'Type what arrived for ' + bad + ' (0 if none).'; $('#re').hidden = false; return; }
-      d.status = 'Pending (saving)';
-      d.lines.forEach(function (l) { l.received = recv[l.item]; l.diff = n3(recv[l.item] - l.sent); });
-      var mm = d.lines.some(function (l) { return l.diff !== 0; });
-      d.status = mm ? 'Mismatch' : 'Complete'; keep(LS.drs, DRS);
-      enqueue('invDrReceive', [d.drNo, recv], 'Receive ' + d.drNo);
-      toast(mm ? 'Saved. Some items do not match: fill in the IR.' : 'Saved. Everything matches.', mm ? 'warn' : 'ok'); vDr(no);
+      signSheet({ title: 'Sign to confirm what arrived', sub: d.drNo + ' · received & checked by', loc: d.to }).then(function (sg) {
+        if (!sg) return;
+        d.lines.forEach(function (l) {
+          var q = recv[l.item], df = n3(q - l.sent); l.weighed = null;
+          if (df !== 0 && (l.uom === 'g' || l.uom === 'ml') && Math.abs(df) <= tol) { l.weighed = q; q = l.sent; df = 0; }
+          l.received = q; l.diff = df;
+        });
+        var mm = d.lines.some(function (l) { return l.diff !== 0; });
+        d.status = mm ? 'Mismatch' : 'Complete'; d.receivedBy = sg.name; d.receivedAt = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19); keep(LS.drs, DRS);
+        enqueue('invDrReceive', [d.drNo, recv, sg], 'Receive ' + d.drNo);
+        toast(mm ? 'Saved. Hindi tugma ang ilang item: punan ang IR ngayon.' : 'Saved. Everything matches.', mm ? 'warn' : 'ok'); vDr(no);
+        if (mm) setTimeout(function () { var c = $('#irc'); if (c) { c.scrollIntoView({ block: 'start' }); var f = $('[data-ir]'); f && f.focus(); } }, 80);
+      });
     };
     if (d.status === 'Mismatch') bindIr(d);
   }
   function irForm(d) {
     var ls = d.lines.filter(function (l) { return l.diff; });
-    return '<div class="card"><h2 style="margin-top:0">Incident Report (IR)</h2><p>Ipaliwanag kung bakit hindi tugma ang DR.</p>' + ls.map(function (l, i) {
+    return '<div class="card irc" id="irc"><h2 style="margin-top:0">Incident Report (IR) · kailangan</h2><p>Hindi tugma ang natanggap sa DR. Pumili ng dahilan at ipaliwanag ang bawat item.</p>' + ls.map(function (l, i) {
       return '<div style="border-top:1px solid #333;padding-top:8px"><h3>' + esc(l.item) + ' <span class="low">(' + (l.diff > 0 ? '+' : '') + esc(fq(l.diff, l.uom)) + ')</span></h3>' +
         '<label for="ir' + i + '">Dahilan</label><select id="ir' + i + '" data-ir="' + esc(l.item) + '"><option value="">Pumili…</option>' + D.reasons.map(function (r) { return '<option>' + esc(r) + '</option>'; }).join('') + '</select>' +
         '<label for="ix' + i + '">Ipaliwanag (kailangan)</label><textarea id="ix' + i + '" data-ix="' + esc(l.item) + '" placeholder="Hal.: 2kg ng repolyo, nalanta sa biyahe, itinapon."></textarea></div>';
-    }).join('') + '<label>Pirma (kailangan)</label><canvas class="sig" id="sig" aria-label="Signature pad: sign with your finger"></canvas><p><button class="btn sm" id="sigc" type="button">Ulitin ang pirma</button></p>' +
-      '<div id="ie" class="err" hidden role="alert"></div><button class="btn p full" id="irs">Submit IR</button></div>';
+    }).join('') + '<div id="ie" class="err" hidden role="alert"></div><button class="btn p full" id="irs">Pumirma at i-submit ang IR</button></div>';
   }
   function bindIr(d) {
-    var c = $('#sig'), x = c.getContext('2d'), drew = false, down = false;
-    function size() { var r = c.getBoundingClientRect(); c.width = r.width * 2; c.height = r.height * 2; x.lineWidth = 5; x.lineCap = 'round'; x.strokeStyle = '#000'; drew = false; }
-    size();
-    function pt(e) { var r = c.getBoundingClientRect(); return [(e.clientX - r.left) * 2, (e.clientY - r.top) * 2]; }
-    c.onpointerdown = function (e) { down = true; c.setPointerCapture(e.pointerId); var p = pt(e); x.beginPath(); x.moveTo(p[0], p[1]); };
-    c.onpointermove = function (e) { if (!down) return; var p = pt(e); x.lineTo(p[0], p[1]); x.stroke(); drew = true; };
-    c.onpointerup = c.onpointercancel = function () { down = false; };
-    $('#sigc').onclick = size;
     $('#irs').onclick = function () {
       var items = {}, err = '';
       $$('[data-ir]').forEach(function (s) { var it = s.dataset.ir, ex = $('[data-ix="' + CSS.escape(it) + '"]').value.trim(); if (!s.value) err = err || 'Pumili ng dahilan para sa ' + it + '.'; else if (!ex) err = err || 'Kailangang punan ang paliwanag bago i-submit (' + it + ').'; items[it] = { reason: s.value, explain: ex }; });
-      if (!err && !drew) err = 'Pumirma muna bago i-submit.';
       if (err) { $('#ie').textContent = err; $('#ie').hidden = false; return; }
-      var sig = c.toDataURL('image/png');
-      d.status = 'Explained'; d.lines.forEach(function (l) { if (items[l.item]) { l.reason = items[l.item].reason; l.explain = items[l.item].explain; } }); keep(LS.drs, DRS);
-      enqueue('invIrSubmit', [d.drNo, items, sig], 'IR ' + d.drNo); toast('IR saved.'); vDr(d.drNo);
+      signSheet({ title: 'Pirma para sa IR', sub: d.drNo, loc: d.to, ok: 'Pumirma at i-submit' }).then(function (sg) {
+        if (!sg) return;
+        d.status = 'Explained'; d.irBy = sg.name; d.lines.forEach(function (l) { if (items[l.item]) { l.reason = items[l.item].reason; l.explain = items[l.item].explain; } }); keep(LS.drs, DRS);
+        enqueue('invIrSubmit', [d.drNo, items, sg.sig, { name: sg.name }], 'IR ' + d.drNo); toast('IR saved.'); vDr(d.drNo);
+      });
     };
+  }
+
+  /* ---------- printable A4 DR (Print / Save as PDF) ---------- */
+  var ST_TXT = { Pending: 'PENDING · NOT YET RECEIVED', Complete: 'COMPLETE', Mismatch: 'MISMATCH · IR NEEDED', Explained: 'MISMATCH · IR EXPLAINED', Cancelled: 'CANCELLED' };
+  function vPrint(no) {
+    var local = DRS.filter(function (x) { return x.drNo === no; })[0];
+    root.innerHTML = '<main class="wrap"><p><span class="spin"></span> Preparing ' + esc(no) + '…</p></main>';
+    var show = function (d, online) { root.innerHTML = prHtml(d, online); $('#pbk').onclick = function () { back(); }; $('#pp').onclick = $('#pd').onclick = function () { window.print(); }; window.scrollTo(0, 0); };
+    if (!navigator.onLine) { if (local) show(local, false); else root.innerHTML = '<main class="wrap"><div class="err">Needs internet.</div></main>'; return; }
+    api('invDrPrint', no).then(function (d) { show(d, true); }, function (e) { if (local) show(local, false); else root.innerHTML = '<main class="wrap"><div class="err">' + esc(e.message) + '</div></main>'; });
+  }
+  function prHtml(d, online) {
+    var signs = d.signs || [], lastSig = function (k) { return signs.filter(function (x) { return x.kind === k; }).slice(-1)[0]; };
+    var cats = {}, order = [];
+    d.lines.forEach(function (l) { var c = (item(l.item) || {}).cat || 'Other'; if (!cats[c]) { cats[c] = []; order.push(c); } cats[c].push(l); });
+    var n = 0, short = d.lines.filter(function (l) { return l.diff; }).length, tol = D.tol === undefined ? 20 : D.tol;
+    var rows = order.map(function (c) {
+      return '<tr class="cat"><td colspan="6">' + esc(c) + '</td></tr>' + cats[c].map(function (l) {
+        n++; var rec = l.received !== null && l.received !== undefined;
+        var rm = (l.reason ? esc(l.reason) : '') + (l.weighed !== null && l.weighed !== undefined ? (l.reason ? '; ' : '') + 'weighed ' + esc(fq(l.weighed, l.uom)) + ' (within ' + tol + ')' : '');
+        return '<tr><td>' + n + '</td><td>' + esc(l.item) + '</td><td class="n">' + esc(fq(l.sent, l.uom)) + '</td><td class="n">' + (rec ? esc(fq(l.received, l.uom)) : '') + '</td><td class="n ' + (!rec ? '' : l.diff ? 'short' : 'ok') + '">' + (!rec ? '' : l.diff ? (l.diff > 0 ? '+' : '−') + esc(fq(Math.abs(l.diff), l.uom)) : '0') + '</td><td>' + rm + '</td></tr>';
+      }).join('');
+    }).join('');
+    function sigBox(label, s, name, when) {
+      return '<div class="sig"><small>' + label + '</small><div class="ln">' + (s && s.sig ? '<img src="' + esc(s.sig) + '" alt="Signature of ' + esc(s.name) + '">' : '') + '</div><b>' + esc(name || '') + '</b><span>' + esc(when ? fdt(when) : '') + '</span></div>';
+    }
+    var sSent = lastSig('DR_SENT'), sRecv = lastSig('DR_RECV'), sNote = lastSig('DR_NOTED'), sIr = lastSig('IR');
+    var ir = d.lines.filter(function (l) { return l.diff && l.reason; });
+    var now = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19);
+    return '<div class="prbar" role="toolbar" aria-label="DR actions"><button type="button" id="pbk">‹ Back</button><button type="button" id="pp">🖨 Print</button><button type="button" id="pd" class="o">⬇ Download PDF</button><span>PDF: pick “Save as PDF” in the print window · A4</span></div>' +
+      (online ? '' : '<p class="prwarn">Offline copy: signatures show after you connect.</p>') +
+      '<article class="prt" aria-label="Delivery receipt ' + esc(d.drNo) + '"><header><img src="logo.png" alt="Dandelions Gourmet logo"><div class="co"><b>Dandelions Gourmet</b><span>RYW Ramen · Stock Room (Dasma)</span></div>' +
+      '<div class="doc"><h1>DELIVERY RECEIPT</h1><div class="no">' + esc(d.drNo) + '</div><div class="st st-' + esc(d.status) + '">' + esc(ST_TXT[d.status] || d.status) + '</div></div></header>' +
+      '<section class="meta"><div><small>Route</small><b class="route">Stock Room → <span style="color:' + (BCOL[d.to] || '#111') + '">' + esc(d.to) + '</span></b></div><div><small>DR date</small><b>' + esc(fdt(d.date || d.createdAt)) + '</b><br><span>Sent ' + esc(fdt(d.createdAt)) + '</span></div>' +
+      '<div><small>Received</small><b>' + esc(d.receivedAt ? fdt(d.receivedAt) : '—') + '</b></div><div><small>Note</small><span>' + esc(d.note || '—') + '</span></div></section>' +
+      '<table><thead><tr><th style="width:7mm">#</th><th>Item</th><th class="n">Sent</th><th class="n">Received</th><th class="n">Diff</th><th>Remarks</th></tr></thead><tbody>' + rows + '</tbody>' +
+      '<tfoot><tr><td></td><td>' + d.lines.length + ' items' + (d.receivedAt ? ' · ' + short + ' not matching' : '') + '</td><td></td><td></td><td></td><td></td></tr></tfoot></table>' +
+      (ir.length ? '<section class="ir"><h2>INCIDENT REPORT (IR)</h2>' + ir.map(function (l) { return '<p><b>' + esc(l.item) + ' ' + (l.diff > 0 ? '+' : '−') + esc(fq(Math.abs(l.diff), l.uom)) + ' · ' + esc(l.reason) + '.</b> <em>Ipaliwanag:</em> ' + esc(l.explain) + '</p>'; }).join('') +
+        '<div class="irs">' + (sIr && sIr.sig ? '<img src="' + esc(sIr.sig) + '" alt="IR signature">' : '') + '<span>Filed by ' + esc(d.irBy || (sIr && sIr.name) || '') + (d.irAt ? ' · ' + esc(fdt(d.irAt)) : '') + '</span></div></section>' : '') +
+      '<section class="sigs">' + sigBox('Prepared &amp; released by', sSent, d.createdBy, d.createdAt) + sigBox('Received &amp; checked by', sRecv, d.receivedBy, d.receivedAt) + sigBox('Noted by (manager)', sNote, d.notedBy, d.notedAt) + '</section>' +
+      '<footer><span>Dandelions Inventory app · printed ' + esc(fdt(now)) + ' by ' + esc(S.name) + '</span><span>' + esc(d.drNo) + '</span></footer></article>';
   }
 
   /* ---------- item picker ---------- */
@@ -288,6 +384,15 @@
   }
 
   /* ---------- new DR ---------- */
+  /* ---------- core items (menu) and their ingredients ---------- */
+  function ingName(n) { return String(n || '').replace(/\?+$/, '').trim(); }
+  function menusFor(b) { return (D.recipes || []).filter(function (r) { return r.lines.length && (!/^ktv/i.test(r.cat) || b === 'Dasma'); }); }
+  function recipe(name) { return (D.recipes || []).filter(function (r) { return r.menu === name; })[0]; }
+  function menuLines(r, n) {
+    return r.lines.filter(function (l) { return l.qty > 0; }).map(function (l) { var it = item(ingName(l.item)); return { item: it ? it.item : ingName(l.item), ok: !!it, uom: it ? it.uom : l.uom, qty: n3(n * l.qty), per: l.qty }; });
+  }
+  function ingText(r) { return r.lines.filter(function (l) { return l.qty > 0; }).map(function (l) { return ingName(l.item) + ' ' + l.qty + (l.uom === 'g' || l.uom === 'ml' ? l.uom : ' ' + l.uom); }).join(' · '); }
+
   /* ---------- new DR: replenish all branches at once ---------- */
   var BR = ['LP', 'Bacoor', 'Dasma'];
   function suggestAll(dr) {
@@ -299,54 +404,78 @@
     });
     return add;
   }
+  function allLines(br) {
+    var m = {}, order = [];
+    function add(name, q) { if (!(q > 0)) return; if (!(name in m)) { m[name] = 0; order.push(name); } m[name] = n3(m[name] + q); }
+    br.lines.forEach(function (l) { add(l.item, +l.qty); });
+    (br.menus || []).forEach(function (mn) { var r = recipe(mn.menu); if (r && +mn.n > 0) menuLines(r, +mn.n).forEach(function (x) { if (x.ok) add(x.item, x.qty); }); });
+    return order.map(function (k) { return { item: k, qty: m[k] }; });
+  }
   function vNewAll(pre) {
     if (pre || !draftDR || !draftDR.br) {
-      draftDR = { br: {}, note: '' }; BR.forEach(function (b) { draftDR.br[b] = { lines: [], open: true }; });
+      draftDR = { br: {}, note: '' }; BR.forEach(function (b) { draftDR.br[b] = { lines: [], menus: [], open: true }; });
       suggestAll(draftDR);
       if (pre && pre.to && draftDR.br[pre.to]) pre.lines.forEach(function (l) { var L = draftDR.br[pre.to].lines, x = L.filter(function (y) { return y.item === l.item; })[0]; if (x) x.qty = l.qty; else L.push({ item: l.item, qty: l.qty }); });
       if (pre && pre.note) draftDR.note = pre.note;
     }
     var dr = draftDR, need = {};
-    BR.forEach(function (b) { dr.br[b].lines.forEach(function (l) { need[l.item] = (need[l.item] || 0) + (+l.qty || 0); }); });
+    BR.forEach(function (b) { dr.br[b].menus = dr.br[b].menus || []; allLines(dr.br[b]).forEach(function (l) { need[l.item] = (need[l.item] || 0) + l.qty; }); });
     var short = Object.keys(need).filter(function (k) { var s = stockOf('Stock Room', k); return s !== null && need[k] > s; });
-    var total = BR.reduce(function (n, b) { return n + dr.br[b].lines.length; }, 0);
+    var total = BR.reduce(function (n, b) { return n + allLines(dr.br[b]).length; }, 0);
     var h = '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma). Items each branch needs are listed already: suggested = average daily use × ' + (D.cover || 2) + ' days + par − what the branch has now. Check the amounts, remove what you won\'t send, and add any item.</p>' +
       '<p><button class="btn sm" id="resug" type="button">↻ Re-check suggestions</button></p>' +
       (short.length ? '<div class="err" role="alert"><b>Not enough in the stock room:</b><br>' + short.map(function (k) { var it = item(k) || {}; return esc(k) + ': need ' + esc(fq(need[k], it.uom)) + ', have ' + esc(fq(stockOf('Stock Room', k), it.uom)); }).join('<br>') + '</div>' : '') +
       BR.map(function (b) {
-        var L = dr.br[b].lines;
-        return '<div class="card"><h2 style="margin-top:0">' + esc(b) + ' <small class="mut">· ' + L.length + ' item' + (L.length === 1 ? '' : 's') + '</small></h2>' +
+        var L = dr.br[b].lines, M = dr.br[b].menus, n = allLines(dr.br[b]).length, avail = menusFor(b);
+        var core = '<div class="core"><h3>Core items (by orders)</h3><p class="mut">Pick a menu item and type the number of orders. Its ingredients are added to this DR.</p>' +
+          M.map(function (mn, mi) { var r = recipe(mn.menu); if (!r) return '';
+            return '<div class="cg"><div class="cgh"><b>' + esc(mn.menu) + '</b><label class="sr" for="mo_' + b + '_' + mi + '">Orders of ' + esc(mn.menu) + '</label><input id="mo_' + b + '_' + mi + '" type="number" inputmode="numeric" min="0" step="1" data-mb="' + b + '" data-mi="' + mi + '" value="' + esc(mn.n) + '"><span class="mut">orders</span><button type="button" class="x" data-mxb="' + b + '" data-mx="' + mi + '" aria-label="Remove ' + esc(mn.menu) + '">×</button></div>' +
+              '<ul class="ing">' + menuLines(r, +mn.n || 0).map(function (x) { return '<li><span>' + esc(x.item) + ' <small>(' + esc(x.per) + ' ' + esc(x.uom) + ' each)</small></span><b>' + esc(fq(x.qty, x.uom)) + '</b>' + (x.ok ? '' : '<em class="warn">not in item list, not sent</em>') + '</li>'; }).join('') + '</ul></div>'; }).join('') +
+          (avail.length ? '<div class="row" style="align-items:flex-end"><div style="flex:2"><label for="ms_' + b + '">Menu item</label><select id="ms_' + b + '"><option value="">Pick…</option>' + avail.map(function (r) { return '<option' + (M.some(function (x) { return x.menu === r.menu; }) ? ' disabled' : '') + '>' + esc(r.menu) + '</option>'; }).join('') + '</select></div>' +
+            '<div><label for="mn_' + b + '">Orders</label><input id="mn_' + b + '" type="number" inputmode="numeric" min="1" step="1"></div><button type="button" class="btn sm" data-ma="' + b + '" style="flex:0 0 auto">Add</button></div>' : '<p class="mut">No menu items set up.</p>') + '</div>';
+        return '<div class="card brc' + bc(b) + '"><h2 style="margin-top:0">' + esc(b) + ' <small class="mut">· ' + n + ' item' + (n === 1 ? '' : 's') + ' to send</small></h2>' + core + '<h3>Other items</h3>' +
           (L.length ? L.map(function (l, i) { var it = item(l.item) || { uom: '' }, has = stockOf(b, l.item), sr = stockOf('Stock Room', l.item), sg = predict(b, l.item);
             return '<div class="ln"><div><b>' + esc(l.item) + '</b><br><small class="mut">' + esc(b) + ' has ' + esc(has === null ? '—' : fq(has, it.uom)) + ' · stock room ' + esc(sr === null ? '—' : fq(sr, it.uom)) + (sg ? ' · <b style="color:var(--gold2)">suggested ' + esc(fq(sg, it.uom)) + '</b>' : '') + '</small></div><label class="sr" for="q_' + b + '_' + i + '">Quantity of ' + esc(l.item) + ' for ' + esc(b) + '</label><input id="q_' + b + '_' + i + '" type="number" inputmode="decimal" step="any" min="0" data-b="' + b + '" data-i="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-db="' + b + '" data-del="' + i + '" aria-label="Remove ' + esc(l.item) + ' from ' + esc(b) + '">×</button></div>'; }).join('')
             : '<p class="mut">Nothing needed right now' + (D.usage && Object.keys(D.usage).some(function (k) { return k.indexOf(b + '|') === 0; }) ? '.' : ' (no daily counts yet at ' + esc(b) + ').') + '</p>') +
           '<label for="pk_' + b + '" style="margin-top:10px">Add item for ' + esc(b) + '</label><div class="pick"><input id="pk_' + b + '" placeholder="Type to search, e.g. cab"></div></div>';
       }).join('') +
       '<label for="nt">Note (optional, goes on every DR)</label><input id="nt" value="' + esc(dr.note) + '" placeholder="e.g. via Lalamove, rider name">' +
-      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">Send ' + BR.filter(function (b) { return dr.br[b].lines.length; }).length + ' DR(s) · ' + total + ' item(s)</button>';
+      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">Send ' + BR.filter(function (b) { return allLines(dr.br[b]).length; }).length + ' DR(s) · ' + total + ' item(s)</button>';
     shell(h);
     BR.forEach(function (b) {
       picker($('#pk_' + b), function (it) { if (!it) return; var L = dr.br[b].lines; if (L.some(function (l) { return l.item === it.item; })) { toast(it.item + ' is already on the ' + b + ' list.', 'warn'); return; } L.push({ item: it.item, qty: predict(b, it.item) || '' }); vNewAll(); setTimeout(function () { var q = $('#q_' + b + '_' + (L.length - 1)); if (q) { q.focus(); q.scrollIntoView({ block: 'center' }); } }, 50); });
     });
     $$('[data-b]').forEach(function (i) { i.oninput = function () { dr.br[i.dataset.b].lines[+i.dataset.i].qty = i.value; }; });
     $$('[data-db]').forEach(function (x) { x.onclick = function () { var y = window.scrollY; dr.br[x.dataset.db].lines.splice(+x.dataset.del, 1); vNewAll(); window.scrollTo(0, y); }; });
+    $$('[data-ma]').forEach(function (bt) { bt.onclick = function () {
+      var b = bt.dataset.ma, mn = $('#ms_' + b).value, n = +$('#mn_' + b).value;
+      if (!mn) { toast('Pick a menu item.', 'warn'); return; } if (!(n > 0)) { toast('Type the number of orders.', 'warn'); $('#mn_' + b).focus(); return; }
+      var y = window.scrollY; dr.br[b].menus.push({ menu: mn, n: n }); vNewAll(); window.scrollTo(0, y);
+    }; });
+    $$('[data-mb]').forEach(function (i) { i.onchange = function () { var y = window.scrollY; dr.br[i.dataset.mb].menus[+i.dataset.mi].n = +i.value || 0; vNewAll(); window.scrollTo(0, y); }; });
+    $$('[data-mxb]').forEach(function (x) { x.onclick = function () { var y = window.scrollY; dr.br[x.dataset.mxb].menus.splice(+x.dataset.mx, 1); vNewAll(); window.scrollTo(0, y); }; });
     $('#nt').oninput = function () { dr.note = this.value; };
     $('#resug').onclick = function () { var n = suggestAll(dr); toast(n ? n + ' more item(s) added.' : 'List is already up to date.', n ? 'ok' : 'warn'); vNewAll(); };
     $('#send').onclick = function () {
       var e = $('#de'); e.hidden = true;
-      var go1 = BR.filter(function (b) { return dr.br[b].lines.length; });
+      var go1 = BR.filter(function (b) { return dr.br[b].lines.length || allLines(dr.br[b]).length; });
       if (!go1.length) { e.textContent = 'Add at least one item.'; e.hidden = false; return; }
       for (var k = 0; k < go1.length; k++) { var bad = dr.br[go1[k]].lines.filter(function (l) { return !(+l.qty > 0); })[0]; if (bad) { e.textContent = 'Type the quantity for ' + bad.item + ' (' + go1[k] + '), or remove it.'; e.hidden = false; return; } }
-      var nd = {}; go1.forEach(function (b) { dr.br[b].lines.forEach(function (l) { nd[l.item] = (nd[l.item] || 0) + (+l.qty || 0); }); });
+      var nd = {}; go1.forEach(function (b) { allLines(dr.br[b]).forEach(function (l) { nd[l.item] = (nd[l.item] || 0) + l.qty; }); });
       short = Object.keys(nd).filter(function (k) { var s = stockOf('Stock Room', k); return s !== null && nd[k] > s; });
       if (short.length && !confirm('The stock room may not have enough of: ' + short.join(', ') + '. Send anyway?')) return;
+      signSheet({ title: 'Sign to send ' + go1.length + ' DR(s)', sub: go1.join(', ') + ' · prepared & released by', loc: 'Stock Room', ok: 'Sign & send' }).then(function (sg) { if (sg) sendAll(go1, sg); });
+    };
+    function sendAll(go1, sg) {
       go1.forEach(function (b) {
-        var lines = dr.br[b].lines.map(function (l) { return { item: l.item, qty: +l.qty }; }), f = { to: b, lines: lines, note: dr.note, clientId: cid() };
-        DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date().toISOString().slice(0, 19), from: 'Stock Room', to: b, status: 'Pending', createdBy: S.name, note: dr.note, lines: lines.map(function (l) { return { item: l.item, uom: (item(l.item) || {}).uom, sent: l.qty, received: null, diff: null }; }) });
+        var mn = dr.br[b].menus.filter(function (x) { return +x.n > 0; }).map(function (x) { return x.menu + ' ×' + x.n; }).join(', ');
+        var lines = allLines(dr.br[b]), f = { to: b, lines: lines, note: (dr.note ? dr.note + (mn ? ' · ' : '') : '') + (mn ? 'Menu: ' + mn : ''), clientId: cid(), sign: sg };
+        DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), from: 'Stock Room', to: b, status: 'Pending', createdBy: sg.name, note: dr.note, lines: lines.map(function (l) { return { item: l.item, uom: (item(l.item) || {}).uom, sent: l.qty, received: null, diff: null }; }) });
         lines.forEach(function (l) { var kk = 'Stock Room|' + l.item; if (kk in D.stock) D.stock[kk] = n3(D.stock[kk] - l.qty); });
         enqueue('invDrCreate', [f], 'DR to ' + b);
       });
       keep(LS.drs, DRS); keep(LS.d, D); draftDR = null; toast(go1.length + ' DR(s) saved: ' + go1.join(', ') + '.'); go('drs');
-    };
+    }
   }
 
   function vNewDr(pre) {
@@ -354,7 +483,7 @@
     if (!(pre ? pre.editNo : draftDR && draftDR.editNo)) return vNewAll(pre);
     draftDR = pre || draftDR || { to: '', lines: [], note: '' };
     var dr = draftDR;
-    var h = (dr.editNo ? '<p><button class="btn sm" id="ebk" type="button">‹ Cancel edit</button></p><h1>Edit ' + esc(dr.editNo) + '</h1><p class="mut">Change amounts, add or remove items. Saving updates the stock room count.</p><label>Send to</label><p><b>' + esc(dr.to) + '</b></p>' : '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma)</p><label>Send to</label><div class="seg" id="to">' + ['LP', 'Bacoor', 'Dasma'].map(function (b) { return '<button type="button" aria-pressed="' + (dr.to === b) + '" data-to="' + b + '">' + b + '</button>'; }).join('') + '</div>') +
+    var h = (dr.editNo ? '<p><button class="btn sm" id="ebk" type="button">‹ Cancel edit</button></p><h1>Edit ' + esc(dr.editNo) + '</h1><p class="mut">Change amounts, add or remove items. Saving updates the stock room count.</p><label>Send to</label><p><b>' + esc(dr.to) + '</b></p>' : '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma)</p><label>Send to</label><div class="seg" id="to">' + ['LP', 'Bacoor', 'Dasma'].map(function (b) { return '<button type="button" class="' + bc(b) + '" aria-pressed="' + (dr.to === b) + '" data-to="' + b + '">' + b + '</button>'; }).join('') + '</div>') +
       (dr.to ? '<p><button class="btn p sm" id="fill" type="button">Predict DR for ' + esc(dr.to) + '</button></p><p class="mut">Prediction = average daily use × ' + (D.cover || 2) + ' days + par − current stock. Items never counted at ' + esc(dr.to) + ' are skipped.</p>' : '') +
       '<div class="card"><label for="pk">Add item</label><div class="pick"><input id="pk" placeholder="Type to search, e.g. cab"></div>' +
       '<div id="lines">' + dr.lines.map(function (l, i) { var it = item(l.item) || { uom: '' }; return '<div class="ln"><div><b>' + esc(l.item) + '</b><br><small class="mut">stock room: ' + esc(stockOf('Stock Room', l.item) === null ? '—' : fq(stockOf('Stock Room', l.item), it.uom)) + (dr.to && stockOf(dr.to, l.item) !== null ? ' · ' + esc(dr.to) + ' has ' + esc(fq(stockOf(dr.to, l.item), it.uom)) : '') + (dr.to && predict(dr.to, l.item) ? ' · <b style="color:var(--gold2)">suggested ' + esc(fq(predict(dr.to, l.item), it.uom)) + '</b>' : '') + '</small></div><label class="sr" for="lq' + i + '">Quantity of ' + esc(l.item) + '</label><input id="lq' + i + '" type="number" inputmode="decimal" step="any" min="0" data-i="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-del="' + i + '" aria-label="Remove ' + esc(l.item) + '">×</button></div>'; }).join('') + '</div>' +
@@ -380,10 +509,11 @@
       if (bad) { e.textContent = 'Type the quantity for ' + bad.item + '.'; e.hidden = false; return; }
       if (dr.editNo) {
         if (!navigator.onLine) { e.textContent = 'Editing a DR needs internet.'; e.hidden = false; return; }
-        var sb = $('#send'); busy(sb);
-        api('invDrEdit', dr.editNo, { lines: lines, note: dr.note }).then(function (x) {
+        var sb = $('#send');
+        signSheet({ title: 'Sign to save changes to ' + dr.editNo, loc: 'Stock Room' }).then(function (sg) { if (!sg) return; busy(sb);
+        api('invDrEdit', dr.editNo, { lines: lines, note: dr.note, sign: sg }).then(function (x) {
           DRS = DRS.map(function (y) { return y.drNo === x.drNo ? x : y; }); keep(LS.drs, DRS); var no = dr.editNo; draftDR = null; toast(no + ' updated.'); refresh(true); go('dr', no);
-        }, function (x) { unbusy(sb); e.textContent = x.message; e.hidden = false; });
+        }, function (x) { unbusy(sb); e.textContent = x.message; e.hidden = false; }); });
         return;
       }
       var f = { to: dr.to, lines: lines, note: dr.note, clientId: cid() };
@@ -397,7 +527,7 @@
   function vCount(loc) {
     var locs = myLocs(); loc = loc || load(LS.loc) || locs[0]; if (locs.indexOf(loc) < 0) loc = locs[0]; keep(LS.loc, loc);
     var h = '<h1>Daily count</h1><p class="mut">Count what is left now. The first count of an item is its beginning stock.</p>' +
-      (locs.length > 1 ? '<div class="seg" id="loc">' + locs.map(function (l) { return '<button type="button" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' : '<p><b>' + esc(loc) + '</b></p>') +
+      (locs.length > 1 ? '<div class="seg" id="loc">' + locs.map(function (l) { return '<button type="button" class="' + bc(l) + '" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' : '<p><b class="brt' + bc(loc) + '">' + esc(loc) + '</b></p>') +
       '<label for="cs">Search</label><input id="cs" placeholder="Type to filter items"><div id="cl"></div><div id="ce" class="err" hidden role="alert"></div><button class="btn p full" id="csave" style="margin-top:14px">Save count</button>';
     shell(h);
     var vals = {};
@@ -419,16 +549,17 @@
     $('#csave').onclick = function () {
       var counts = {}; Object.keys(vals).forEach(function (k) { if (vals[k] !== '' && +vals[k] >= 0) counts[k] = +vals[k]; });
       var n = Object.keys(counts).length; if (!n) { $('#ce').textContent = 'Type at least one count.'; $('#ce').hidden = false; return; }
-      if (!confirm('Save ' + n + ' count(s) for ' + loc + '?')) return;
+      signSheet({ title: 'Sign to save ' + n + ' count(s)', sub: loc, loc: loc }).then(function (sg) { if (!sg) return;
       D.lastCount = D.lastCount || {}; var at = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19); Object.keys(counts).forEach(function (k) { D.stock[loc + '|' + k] = counts[k]; D.lastCount[loc + '|' + k] = { qty: counts[k], at: at, by: S.name }; }); keep(LS.d, D);
-      enqueue('invCount', [{ location: loc, counts: counts, clientId: cid() }], 'Count ' + loc + ' (' + n + ')'); toast('Count saved.'); vCount(loc);
+      Object.keys(counts).forEach(function (k) { D.lastCount[loc + '|' + k].by = sg.name; }); keep(LS.d, D);
+      enqueue('invCount', [{ location: loc, counts: counts, clientId: cid(), sign: sg }], 'Count ' + loc + ' (' + n + ')'); toast('Count saved.'); vCount(loc); });
     };
   }
 
   /* ---------- stock overview ---------- */
   function vStock(loc) {
     var locs = D.me.mgr ? D.locs : myLocs(); loc = loc || load(LS.loc) || locs[0]; if (locs.indexOf(loc) < 0) loc = locs[0];
-    var h = '<div class="row"><h1 style="flex:3">Stock</h1><button class="btn sm" id="rf">Refresh</button></div><div class="seg">' + locs.map(function (l) { return '<button type="button" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' +
+    var h = '<div class="row"><h1 style="flex:3">Stock</h1><button class="btn sm" id="rf">Refresh</button></div><div class="seg">' + locs.map(function (l) { return '<button type="button" class="' + bc(l) + '" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' +
       '<div class="row" style="margin-top:10px"><input id="ss" placeholder="Search items" aria-label="Search items"><label style="flex:0 0 auto;display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="lo" style="width:28px;min-height:28px"> Below par only</label></div><div id="sl"></div>';
     shell(h);
     function draw() {
@@ -454,7 +585,7 @@
       '<p><button class="btn red sm" id="clr">Clear all</button></p>';
     shell(h);
     var cat = '', out = '';
-    D.recipes.forEach(function (r, i) { if (r.cat !== cat) { cat = r.cat; out += '<div class="cat">' + esc(cat) + '</div>'; } out += '<div class="cnt"><label for="m' + i + '" style="margin:0">' + esc(r.menu) + '</label><input id="m' + i + '" type="number" inputmode="numeric" min="0" step="1" data-m="' + esc(r.menu) + '" value="' + esc(CALC[r.menu] || '') + '"></div>'; });
+    D.recipes.forEach(function (r, i) { if (r.cat !== cat) { cat = r.cat; out += '<div class="cat">' + esc(cat) + '</div>'; } out += '<div class="cnt"><label for="m' + i + '" style="margin:0"><b class="core-n">' + esc(r.menu) + '</b><br><small class="ingt">' + esc(ingText(r)) + '</small></label><input id="m' + i + '" type="number" inputmode="numeric" min="0" step="1" data-m="' + esc(r.menu) + '" value="' + esc(CALC[r.menu] || '') + '"></div>'; });
     $('#ml').innerHTML = out;
     function totals() {
       var t = {}; D.recipes.forEach(function (r) { var n = +CALC[r.menu] || 0; if (!n) return; r.lines.forEach(function (l) { var k = l.item.replace(/\?+$/, '').trim(); t[k] = t[k] || { qty: 0, uom: l.uom }; t[k].qty += n * l.qty; }); });
@@ -522,18 +653,22 @@
       var lines = sd.lines.filter(function (l) { return l.item; }), bad = lines.filter(function (l) { return !item(l.item) || !(+l.qty > 0); })[0];
       if (!lines.length) { e.textContent = 'Add at least one item.'; e.hidden = false; return; }
       if (bad) { e.textContent = item(bad.item) ? 'Type the quantity for ' + bad.item + '.' : bad.item + ' is not in the item list.'; e.hidden = false; return; }
-      var f = { supplier: sd.supplier, receiptNo: sd.receiptNo, photo: sd.photo, clientId: cid(), lines: lines.map(function (l) { return { item: item(l.item).item, qty: +l.qty, price: +l.price || 0, from: l.from || '' }; }) };
+      signSheet({ title: mgr ? 'Sign to confirm Stock In' : 'Sign to send for approval', loc: 'Stock Room' }).then(function (sg) { if (sg) doSend(sg); });
+    };
+    function doSend(sg) {
+      var e = $('#se'), lines = sd.lines.filter(function (l) { return l.item; });
+      var f = { sign: sg, supplier: sd.supplier, receiptNo: sd.receiptNo, photo: sd.photo, clientId: cid(), lines: lines.map(function (l) { return { item: item(l.item).item, qty: +l.qty, price: +l.price || 0, from: l.from || '' }; }) };
       var d = new Date(), md = ('0' + (d.getMonth() + 1)).slice(-2) + '/' + ('0' + d.getDate()).slice(-2) + '/' + d.getFullYear();
       var msg = md + '\nStock In\n\n' + f.lines.map(function (l) { var it = item(l.item); return it.item.charAt(0).toUpperCase() + it.item.slice(1) + ' - ' + fq(l.qty, it.uom).replace(' g', 'g').replace(' kg', 'kg').replace(' ml', 'ml').replace(' L', 'L'); }).join('\n');
       if (mgr) {
         keep('dginv_lastmsg', msg);
         f.lines.forEach(function (l) { var k = 'Stock Room|' + l.item; D.stock[k] = n3((D.stock[k] || 0) + l.qty); }); keep(LS.d, D);
       } else {
-        REQ.pending.unshift({ id: '(sending) ' + f.clientId.slice(-5), time: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), by: S.name, supplier: f.supplier, receiptNo: f.receiptNo, lines: f.lines, status: 'Pending' }); keep('dginv_req', REQ);
+        REQ.pending.unshift({ id: '(sending) ' + f.clientId.slice(-5), time: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), by: sg.name, supplier: f.supplier, receiptNo: f.receiptNo, lines: f.lines, status: 'Pending' }); keep('dginv_req', REQ);
       }
       try { enqueue('invStockIn', [f], (mgr ? 'Stock In ' : 'Stock In request ') + (f.supplier || '')); } catch (x) { e.textContent = x.message; e.hidden = false; return; }
       stockDraft = null; toast(mgr ? 'Stock In saved.' : 'Sent to Jomu / Kacho for approval.'); vStockIn();
-    };
+    }
   }
 
   /* ---------- more ---------- */
