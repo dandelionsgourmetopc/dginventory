@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.1';
+  var VER = '1.2';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
   var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null;
@@ -92,13 +92,25 @@
     return t;
   }
   function shell(body) {
-    root.innerHTML = '<header class="top"><img src="logo.png" alt="Dandelions Gourmet"><div class="t"><b>Inventory</b><span>' + esc(S ? S.name : '') + (D && D.at ? ' · data ' + esc(fdt(D.at)) : '') + '</span></div></header>' +
+    root.innerHTML = '<header class="top">' + (view !== 'home' ? '<button class="bkb" id="hbk" type="button" aria-label="Back">‹ Back</button>' : '') + '<img src="logo.png" alt="Dandelions Gourmet"><div class="t"><b>Inventory</b><span>' + esc(S ? S.name : '') + (D && D.at ? ' · data ' + esc(fdt(D.at)) : '') + '</span></div></header>' +
       '<div id="net" class="net" hidden role="status"></div><main class="wrap" id="main">' + body + '</main>' +
       '<nav class="tabs" aria-label="Main">' + tabs().map(function (t) { return '<button data-v="' + t[0] + '"' + (t[0] === view ? ' aria-current="page"' : '') + '>' + t[1] + '</button>'; }).join('') + '</nav>';
     $$('nav.tabs button').forEach(function (b) { b.onclick = function () { go(b.dataset.v); }; });
+    if ($('#hbk')) $('#hbk').onclick = function () { back(); };
     netBar();
   }
-  function go(v, arg) { view = v; render(arg); window.scrollTo(0, 0); }
+  /* ---------- navigation with Back ---------- */
+  var HIST = [], curArg;
+  function go(v, arg, noPush) {
+    if (!noPush && (v !== view || arg !== curArg)) { HIST.push({ v: view, a: curArg }); if (HIST.length > 30) HIST.shift(); try { history.pushState({ dg: HIST.length }, ''); } catch (e) {} }
+    view = v; curArg = arg; render(arg); window.scrollTo(0, 0);
+  }
+  function back(fromBrowser) {
+    if (view === 'newdr' && draftDR && draftDR.editNo) draftDR = null;
+    if (HIST.length) { history.back(); return; }
+    view = 'home'; curArg = undefined; render(); window.scrollTo(0, 0);
+  }
+  window.addEventListener('popstate', function () { if (S) { var p = HIST.pop() || { v: 'home' }; if (view === 'newdr' && draftDR && draftDR.editNo) draftDR = null; view = p.v; curArg = p.a; render(p.a); window.scrollTo(0, 0); } });
   function render(arg) {
     if (!S) return vLogin();
     if (!D) { root.innerHTML = '<main class="wrap"><div class="hero"><img src="logo.png" alt="Dandelions Gourmet"></div><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
@@ -155,7 +167,7 @@
     no = no || DEEP; DEEP = ''; if (!no) return go('home');
     var d = DRS.filter(function (x) { return x.drNo === no; })[0];
     if (!d) { shell('<p>Loading ' + esc(no) + '…</p>'); api('invDrGet', no).then(function (x) { DRS.unshift(x); keep(LS.drs, DRS); vDr(no); }, function (e) { shell('<div class="err">' + esc(e.message) + '</div>'); }); return; }
-    var canRecv = d.status === 'Pending' && (myLocs().indexOf(d.to) >= 0), h = '<p><button class="btn sm" id="bk">‹ Back</button></p><h1>' + esc(d.drNo) + '</h1><p><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span> ' + esc(d.from) + ' → <b>' + esc(d.to) + '</b></p>' +
+    var canRecv = d.status === 'Pending' && (myLocs().indexOf(d.to) >= 0), h = '<h1>' + esc(d.drNo) + '</h1><p><span class="pill st-' + esc(d.status) + '">' + esc(d.status) + '</span> ' + esc(d.from) + ' → <b>' + esc(d.to) + '</b></p>' +
       '<p class="mut">Made ' + esc(fdt(d.createdAt)) + ' by ' + esc(d.createdBy) + (d.receivedBy ? ' · received by ' + esc(d.receivedBy) + ' ' + esc(fdt(d.receivedAt)) : '') + (d.irBy ? ' · IR by ' + esc(d.irBy) : '') + '</p>' + (d.note ? '<p>Note: ' + esc(d.note) + '</p>' : '');
     if (canRecv) {
       h += '<div class="card"><h2 style="margin-top:0">Receive</h2><p>Count each item that arrived and type the amount. Type 0 if it did not arrive.</p>' +
@@ -167,9 +179,9 @@
     if (d.status === 'Mismatch') h += irForm(d);
     var mgrAct = D.me.mgr && d.status === 'Pending' && !/^\(sending\)/.test(d.drNo);
     if (mgrAct) h += '<div class="card"><h2 style="margin-top:0">Manager</h2><div class="row"><button class="btn" id="ed">Edit / add / remove items</button><button class="btn red" id="cx">Cancel DR</button></div><p class="mut">Only while the branch has not received it. Needs internet.</p></div>';
-    shell(h); $('#bk').onclick = function () { go('drs'); };
+    shell(h);
     if (mgrAct) {
-      $('#ed').onclick = function () { draftDR = { editNo: d.drNo, to: d.to, note: '', lines: d.lines.map(function (l) { return { item: l.item, qty: l.sent }; }) }; view = 'newdr'; vNewDr(draftDR); window.scrollTo(0, 0); };
+      $('#ed').onclick = function () { draftDR = { editNo: d.drNo, to: d.to, note: '', lines: d.lines.map(function (l) { return { item: l.item, qty: l.sent }; }) }; go('newdr', draftDR); };
       $('#cx').onclick = function () {
         var why = prompt('Cancel ' + d.drNo + '? The items go back to the stock room count.\nReason (optional):', ''); if (why === null) return;
         var b = this; busy(b, 'Cancelling…');
@@ -417,7 +429,7 @@
     $$('[data-mk]').forEach(function (b) { b.onclick = function () {
       var t = totals(), lines = Object.keys(t).filter(function (k) { return item(k); }).map(function (k) { return { item: item(k).item, qty: Math.ceil(t[k].qty) }; });
       if (!lines.length) { toast('Type some orders first.', 'warn'); return; }
-      view = 'newdr'; vNewDr({ to: b.dataset.mk, lines: lines, note: 'From DR Calculator' }); window.scrollTo(0, 0);
+      go('newdr', { to: b.dataset.mk, lines: lines, note: 'From DR Calculator' });
     }; });
   }
 
