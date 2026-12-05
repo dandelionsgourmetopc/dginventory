@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.5';
+  var VER = '1.6';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
   var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] }, INB = load('dginv_inb') || { requests: [], follow: [], incidents: [], types: ['Spoilage', 'Wrong punch', 'Customer complaint', 'Staff fault'] }, askDraft = {}, incDraft = null;
@@ -425,15 +425,20 @@
   var BR = ['LP', 'Bacoor', 'Dasma'];
   function openReqs(b) { return (INB.requests || []).filter(function (r) { return r.location === b && r.status === 'Requested'; }); }
   function sortLines(L) { L.sort(function (a, c) { var x = item(a.item) || {}, y = item(c.item) || {}; return String(x.cat || '').localeCompare(String(y.cat || '')) || a.item.localeCompare(c.item); }); }
+  /* ---------- new DR: Excel-style sheet per branch (Jomu, Dec 5, 2026) ----------
+     One row per item, grouped by category. Send = replenish + core (from menu orders); typing a Send sets the replenish part.
+     Packs: items with "1 pack = N" in How to count can be typed in packs. Draft auto-saves on this phone. */
+  var SUPPLY = { Packaging: 1, Cleaning: 1, Office: 1 };
+  var NDKEY = 'dginv_ndraft';
   function fillBranch(b) {
-    var br = { lines: [], menus: {}, reqIds: [] };
-    D.items.forEach(function (it) { var q = predict(b, it.item); if (q) br.lines.push({ item: it.item, qty: q, src: 'suggested' }); });
-    openReqs(b).forEach(function (r) {
-      var x = br.lines.filter(function (l) { return l.item === r.item; })[0];
-      if (x) { x.qty = Math.max(+x.qty || 0, r.request); x.src = 'requested'; x.by = r.by; } else br.lines.push({ item: r.item, qty: r.request, src: 'requested', by: r.by });
-      br.reqIds.push(r.id);
-    });
-    sortLines(br.lines); return br;
+    var br = { rep: {}, src: {}, by: {}, menus: {}, reqIds: [], unit: {}, closed: {} };
+    D.items.forEach(function (it) { var q = predict(b, it.item); if (q) { br.rep[it.item] = q; br.src[it.item] = 'suggested'; } });
+    openReqs(b).forEach(function (r) { br.rep[r.item] = Math.max(+br.rep[r.item] || 0, +r.request || 0); br.src[r.item] = 'requested'; br.by[r.item] = r.by; br.reqIds.push(r.id); });
+    return br;
+  }
+  function brFix(br) { // drafts saved by the old form
+    if (br && !br.rep) { var o = { rep: {}, src: {}, by: {}, menus: br.menus || {}, reqIds: br.reqIds || [], unit: {}, closed: {} }; (br.lines || []).forEach(function (l) { o.rep[l.item] = +l.qty || 0; o.src[l.item] = l.src || 'added'; if (l.by) o.by[l.item] = l.by; }); return o; }
+    br.unit = br.unit || {}; br.closed = br.closed || {}; br.by = br.by || {}; return br;
   }
   function menuTotals(br) {
     var m = {};
@@ -441,65 +446,148 @@
     return m;
   }
   function allLines(br) {
-    var m = {}, order = [], mt = menuTotals(br);
-    function add(name, q) { if (!(q > 0)) return; if (!(name in m)) { m[name] = 0; order.push(name); } m[name] = n3(m[name] + q); }
-    br.lines.forEach(function (l) { add(l.item, +l.qty); });
-    Object.keys(mt).forEach(function (k) { add(k, mt[k]); });
-    return order.map(function (k) { return { item: k, qty: m[k] }; });
+    var mt = menuTotals(br), out = [];
+    D.items.forEach(function (it) { var q = n3((+br.rep[it.item] || 0) + (mt[it.item] || 0)); if (q > 0) out.push({ item: it.item, qty: q }); });
+    return out;
+  }
+  function catOrder() { var c = []; D.items.forEach(function (it) { if (c.indexOf(it.cat) < 0) c.push(it.cat); }); return c.filter(function (x) { return !SUPPLY[x]; }).concat(c.filter(function (x) { return SUPPLY[x]; })); }
+  function saveDraft() { if (draftDR && draftDR.br) keep(NDKEY, draftDR); }
+  function undoToast(msg, fn) {
+    var t = document.createElement('div'); t.className = 'warn'; t.setAttribute('role', 'status'); t.style.cssText = 'position:fixed;left:12px;right:12px;bottom:78px;z-index:20;display:flex;align-items:center;gap:10px';
+    t.innerHTML = '<span style="flex:1">' + esc(msg) + '</span>'; var b = document.createElement('button'); b.className = 'btn sm'; b.type = 'button'; b.textContent = 'Undo'; t.appendChild(b); document.body.appendChild(t);
+    var tm = setTimeout(function () { t.remove(); }, 5000); b.onclick = function () { clearTimeout(tm); t.remove(); fn(); };
   }
   function vNewAll(pre) {
-    if (pre || !draftDR || !draftDR.br || !draftDR.cur) draftDR = { br: {}, note: '', cur: (pre && pre.to) || load('dginv_nbr') || 'LP' };
+    if (pre || !draftDR || !draftDR.br || !draftDR.cur) {
+      var saved = !pre ? load(NDKEY) : null;
+      draftDR = saved && saved.br && saved.cur ? saved : { br: {}, note: '', cur: (pre && pre.to) || load('dginv_nbr') || 'LP', filter: 'send' };
+    }
     var dr = draftDR, b = dr.cur; if (BR.indexOf(b) < 0) b = dr.cur = 'LP';
-    if (!dr.br[b]) dr.br[b] = fillBranch(b);
+    dr.filter = dr.filter || 'send'; dr.q = dr.q || '';
+    if (!dr.br[b]) dr.br[b] = fillBranch(b); else dr.br[b] = brFix(dr.br[b]);
     var br = dr.br[b];
-    if (pre && pre.lines) { pre.lines.forEach(function (l) { var x = br.lines.filter(function (y) { return y.item === l.item; })[0]; if (x) x.qty = l.qty; else br.lines.push({ item: l.item, qty: l.qty, src: 'calculator' }); }); sortLines(br.lines); if (pre.note) dr.note = pre.note; }
-    var nReq = br.reqIds.length, mt = menuTotals(br), all = allLines(br);
-    var h = '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma). Pick the branch: what it needs is already listed. Check the amounts, then send.</p>' +
-      '<div class="seg">' + BR.map(function (x) { var rq = openReqs(x).length; return '<button type="button" class="' + bc(x) + '" aria-pressed="' + (x === b) + '" data-nb="' + x + '">' + x + (rq ? ' <span class="badge">' + rq + '</span>' : '') + '</button>'; }).join('') + '</div>' +
-      '<div class="card brc' + bc(b) + '" style="margin-top:12px"><h2 style="margin-top:0">' + esc(b) + ' <small class="mut" id="ntot">· ' + all.length + ' item' + (all.length === 1 ? '' : 's') + ' to send</small></h2>' +
-      (nReq ? '<p class="okb">' + nReq + ' item(s) requested by ' + esc(b) + ' are included (marked “requested”).</p>' : '') +
-      '<div class="core"><h3>Core items · type the expected orders</h3><p class="mut">Each menu item shows the ingredients that go with it. Type the orders and the amounts fill in.</p>' +
-      menusFor(b).map(function (r, mi) { var n = +br.menus[r.menu] || 0;
-        return '<div class="cg' + (n > 0 ? ' on' : '') + '" id="cg' + mi + '"><div class="cgh"><b>' + esc(r.menu) + '</b><label class="sr" for="mo' + mi + '">Orders of ' + esc(r.menu) + '</label><input id="mo' + mi + '" type="number" inputmode="numeric" min="0" step="1" placeholder="0" data-mo="' + esc(r.menu) + '" data-mi="' + mi + '" value="' + (n || '') + '"><span class="mut">orders</span></div><ul class="ing" id="ing' + mi + '">' + ingHtml(r, n) + '</ul></div>'; }).join('') + '</div>' +
-      '<h3>Replenish items</h3><p class="mut">Suggested from daily counts and par' + (nReq ? ', plus branch requests' : '') + '. Change any amount or remove a line.</p>' +
-      (br.lines.length ? br.lines.map(function (l, i) { var it = item(l.item) || { uom: '' }, has = stockOf(b, l.item), sr = stockOf('Stock Room', l.item);
-        return '<div class="ln"><div><b>' + esc(l.item) + '</b>' + (l.src === 'requested' ? ' <span class="tag req">requested' + (l.by ? ' · ' + esc(l.by) : '') + '</span>' : l.src === 'suggested' ? ' <span class="tag">suggested</span>' : '') +
-          '<br><small class="mut">' + esc(b) + ' has ' + esc(has === null ? '—' : fq(has, it.uom)) + ' · stock room ' + esc(sr === null ? '—' : fq(sr, it.uom)) + (mt[l.item] ? ' · <b style="color:var(--gold2)">+' + esc(fq(mt[l.item], it.uom)) + ' from core items</b>' : '') + '</small></div>' +
-          '<label class="sr" for="q' + i + '">Quantity of ' + esc(l.item) + '</label><input id="q' + i + '" type="number" inputmode="decimal" step="any" min="0" data-li="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-ld="' + i + '" aria-label="Remove ' + esc(l.item) + '">×</button></div>'; }).join('')
-        : '<p class="mut">Nothing suggested yet' + (D.usage && Object.keys(D.usage).some(function (k) { return k.indexOf(b + '|') === 0; }) ? '.' : ' (no daily counts at ' + esc(b) + ' yet).') + '</p>') +
-      '<label for="pkn" style="margin-top:12px">Add more items</label><div class="pick"><input id="pkn" placeholder="Type to search, e.g. cab"></div>' +
-      '<p><button class="btn sm" id="resug" type="button">↻ Re-check suggestions &amp; requests</button></p></div>' +
+    if (pre && pre.lines) { pre.lines.forEach(function (l) { br.rep[l.item] = +l.qty || 0; br.src[l.item] = br.src[l.item] || 'calculator'; }); if (pre.note) dr.note = pre.note; }
+    saveDraft();
+    var mt = menuTotals(br), sug = {}; D.items.forEach(function (it) { var q = predict(b, it.item); if (q) sug[it.item] = q; });
+    var menus = menusFor(b), nReq = br.reqIds.length;
+    function mult(it) { return br.unit[it.item] === 'pack' && per(it) ? per(it) : 1; }
+    function rowState(it) {
+      var core = mt[it.item] || 0, tot = n3((+br.rep[it.item] || 0) + core), sr = stockOf('Stock Room', it.item);
+      return { core: core, tot: tot, short: tot > 0 && sr !== null && tot > sr, sr: sr, has: stockOf(b, it.item) };
+    }
+    function show(it, s) {
+      var f = dr.filter, q = dr.q.toLowerCase();
+      if (q && it.item.toLowerCase().indexOf(q) < 0 && String(it.cat).toLowerCase().indexOf(q) < 0) return false;
+      if (q) return true;
+      return f === 'all' || (f === 'send' && s.tot > 0) || (f === 'short' && s.short) || (f === 'req' && br.src[it.item] === 'requested');
+    }
+    function rowHtml(it, s) {
+      var src = br.src[it.item], m = mult(it), pk = per(it), cls = s.short ? 'short' : src === 'requested' ? 'req' : src === 'suggested' ? 'sug' : '';
+      var val = s.tot > 0 ? n3(s.tot / m) : '';
+      var lbl = s.short ? 'short' : src === 'requested' ? 'requested' + (br.by[it.item] ? ' · ' + br.by[it.item] : '') : src === 'suggested' ? 'suggested' : '';
+      return '<div class="xr ' + cls + '" data-row="' + esc(it.item) + '"><div class="xn"><b>' + esc(it.item) + '</b>' + (lbl ? ' <span class="xt">' + esc(lbl) + '</span>' : '') +
+        '<small>' + esc(b) + ' ' + esc(s.has === null ? '—' : fq(s.has, it.uom)) + ' · SR ' + esc(s.sr === null ? '—' : fq(s.sr, it.uom)) + (s.core ? ' · <span class="xc">+' + esc(fq(s.core, it.uom)) + ' core</span>' : '') + '</small></div>' +
+        '<div class="xi"><input type="number" inputmode="decimal" step="any" min="0" data-k="' + esc(it.item) + '" value="' + esc(val) + '" aria-label="Send ' + esc(it.item) + ' in ' + esc(m > 1 ? 'packs' : it.uom) + '">' +
+        (pk ? '<button type="button" class="xu" data-u="' + esc(it.item) + '" aria-label="Switch unit for ' + esc(it.item) + '">' + (m > 1 ? 'pack' : esc(it.uom)) + '</button>' : '<span class="xu0">' + esc(it.uom) + '</span>') + '</div>' +
+        '<div class="xa">' + (sug[it.item] && Math.abs((+br.rep[it.item] || 0) - sug[it.item]) > 0.001 ? '<button type="button" class="xs" data-sug="' + esc(it.item) + '" aria-label="Use suggested ' + esc(fq(sug[it.item], it.uom)) + ' for ' + esc(it.item) + '" title="Use suggested">↺</button>' : '') +
+        (+br.rep[it.item] > 0 ? '<button type="button" class="xx" data-rm="' + esc(it.item) + '" aria-label="Remove ' + esc(it.item) + '">×</button>' : '') + '</div></div>';
+    }
+    function sheetHtml() {
+      var by = {}; D.items.forEach(function (it) { (by[it.cat] = by[it.cat] || []).push(it); });
+      var h = '', any = false;
+      catOrder().forEach(function (c) {
+        var L = by[c] || [], st = L.map(function (it) { return rowState(it); }), n = 0, sh = 0;
+        st.forEach(function (s) { if (s.tot > 0) n++; if (s.short) sh++; });
+        var vis = L.filter(function (it, i) { return show(it, st[i]); }); if (!vis.length) return; any = true;
+        var shut = !dr.q && (br.closed[c] === true || (br.closed[c] === undefined && SUPPLY[c] && !n));
+        h += '<button type="button" class="xcat" data-cat="' + esc(c) + '" aria-expanded="' + !shut + '"><span>' + (shut ? '▸ ' : '▾ ') + esc(c) + '</span><span class="mut">' + n + ' to send' + (sh ? ' · <b class="xsh">' + sh + ' short</b>' : '') + '</span></button>';
+        if (!shut) h += vis.map(function (it) { return rowHtml(it, st[L.indexOf(it)]); }).join('');
+      });
+      return any ? h : '<p class="mut" style="padding:10px">' + (dr.filter === 'send' ? 'Nothing to send yet. Tap “All items” or type orders for core items.' : 'No items here.') + '</p>';
+    }
+    function sumHtml() {
+      var L = allLines(br), only = 0, sh = 0;
+      L.forEach(function (l) { var it = item(l.item); if (mt[l.item] && !(+br.rep[l.item] > 0)) only++; var s = stockOf('Stock Room', l.item); if (s !== null && l.qty > s) sh++; });
+      return '<div><b>' + L.length + ' item' + (L.length === 1 ? '' : 's') + '</b> · ' + only + ' only from core<br>' + (sh ? '<span class="xsh">' + sh + ' short in stock room</span>' : '<span class="mut">Nothing short</span>') + '</div>';
+    }
+    var ord = Object.keys(br.menus).reduce(function (a, k) { return a + (+br.menus[k] || 0); }, 0);
+    var h = '<h1>New DR</h1>' +
+      '<div class="xbar"><div class="seg">' + BR.map(function (x) { var rq = openReqs(x).length; return '<button type="button" class="' + bc(x) + '" aria-pressed="' + (x === b) + '" data-nb="' + x + '">' + x + (rq ? ' <span class="badge">' + rq + '</span>' : '') + '</button>'; }).join('') + '</div>' +
+      '<input id="xq" type="search" placeholder="Search item, e.g. chasu" aria-label="Search items" value="' + esc(dr.q) + '">' +
+      '<div class="xf" role="group" aria-label="Show">' + [['send', 'To send'], ['all', 'All items'], ['short', 'Short'], ['req', 'Requested']].map(function (f) { return '<button type="button" data-f="' + f[0] + '" aria-pressed="' + (dr.filter === f[0]) + '">' + f[1] + '</button>'; }).join('') + '</div></div>' +
+      (nReq ? '<p class="okb">' + nReq + ' item(s) requested by ' + esc(b) + ' are on the sheet (marked “requested”).</p>' : '') +
+      '<div class="core xcore"><h3>Core items · orders expected' + (ord ? ' <span class="mut">(' + ord + ')</span>' : '') + '</h3><div class="xcg">' +
+      menus.map(function (r, mi) { var n = +br.menus[r.menu] || 0; return '<div class="xm' + (n ? ' on' : '') + '"><span>' + esc(r.menu) + '</span><span class="xst"><button type="button" data-mm="' + mi + '" data-d="-1" aria-label="One less ' + esc(r.menu) + '">−</button><input type="number" inputmode="numeric" min="0" step="1" data-mi="' + mi + '" value="' + (n || '') + '" placeholder="0" aria-label="Orders of ' + esc(r.menu) + '"><button type="button" data-mm="' + mi + '" data-d="1" aria-label="One more ' + esc(r.menu) + '">+</button></span></div>'; }).join('') +
+      '</div></div>' +
+      '<div class="xhead"><span>Item · ' + esc(b) + ' has · stock room</span><span>Send</span></div><div id="xs">' + sheetHtml() + '</div>' +
+      '<div class="row" style="margin-top:12px"><button class="btn sm" id="resug" type="button">↻ Re-check suggestions &amp; requests</button><button class="btn sm red" id="clr" type="button">Start over</button></div>' +
       '<label for="nt">Note (optional)</label><input id="nt" value="' + esc(dr.note) + '" placeholder="e.g. via Lalamove, rider name">' +
-      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">Send DR to ' + esc(b) + '</button>';
+      '<div class="xfoot"><div id="xsum">' + sumHtml() + '</div><button class="btn p" id="send" type="button">Review &amp; send</button></div>';
     shell(h);
-    function totals() { var n = allLines(br).length; $('#ntot').textContent = '· ' + n + ' item' + (n === 1 ? '' : 's') + ' to send'; }
+    var hd = $('header.top'); if (hd) document.documentElement.style.setProperty('--hh', hd.offsetHeight + 'px');
+    function rerender() { var y = window.scrollY; vNewAll(); window.scrollTo(0, y); }
+    function live(inp) {
+      var it = item(inp.dataset.k), v = inp.value === '' ? 0 : Math.max(0, +inp.value || 0), core = mt[it.item] || 0;
+      br.rep[it.item] = n3(Math.max(0, v * mult(it) - core)); if (!br.src[it.item]) br.src[it.item] = 'added'; saveDraft();
+      var s = rowState(it), row = inp.closest('.xr'); row.classList.toggle('short', s.short); $('#xsum').innerHTML = sumHtml();
+    }
     $$('[data-nb]').forEach(function (x) { x.onclick = function () { dr.cur = x.dataset.nb; keep('dginv_nbr', dr.cur); vNewAll(); }; });
-    $$('[data-mo]').forEach(function (i) {
-      i.oninput = function () { var r = recipe(i.dataset.mo), n = +i.value || 0; br.menus[i.dataset.mo] = n; $('#ing' + i.dataset.mi).innerHTML = ingHtml(r, n); $('#cg' + i.dataset.mi).className = 'cg' + (n > 0 ? ' on' : ''); totals(); };
-      i.onchange = function () { var y = window.scrollY, id = i.id; vNewAll(); window.scrollTo(0, y); };
-    });
-    $$('[data-li]').forEach(function (i) { i.oninput = function () { br.lines[+i.dataset.li].qty = i.value; totals(); }; });
-    $$('[data-ld]').forEach(function (x) { x.onclick = function () { var y = window.scrollY; br.lines.splice(+x.dataset.ld, 1); vNewAll(); window.scrollTo(0, y); }; });
-    picker($('#pkn'), function (it) { if (!it) return; if (br.lines.some(function (l) { return l.item === it.item; })) { toast(it.item + ' is already on the list.', 'warn'); return; } br.lines.push({ item: it.item, qty: predict(b, it.item) || '', src: 'added' }); vNewAll(); setTimeout(function () { var q = $('#q' + (br.lines.length - 1)); if (q) { q.focus(); q.scrollIntoView({ block: 'center' }); } }, 50); });
-    $('#nt').oninput = function () { dr.note = this.value; };
+    $$('[data-f]').forEach(function (x) { x.onclick = function () { dr.filter = x.dataset.f; saveDraft(); rerender(); }; });
+    var qt; $('#xq').oninput = function () { var v = this.value; clearTimeout(qt); qt = setTimeout(function () { dr.q = v; $('#xs').innerHTML = sheetHtml(); bindRows(); }, 200); };
+    function setMenu(mi, n) { var r = menus[mi]; br.menus[r.menu] = Math.max(0, Math.round(n) || 0); saveDraft(); rerender(); }
+    $$('[data-mm]').forEach(function (x) { x.onclick = function () { var r = menus[+x.dataset.mm]; setMenu(+x.dataset.mm, (+br.menus[r.menu] || 0) + (+x.dataset.d)); }; });
+    $$('[data-mi]').forEach(function (i) { i.onchange = function () { setMenu(+i.dataset.mi, +i.value); }; });
+    function bindRows() {
+      $$('#xs [data-cat]').forEach(function (x) { x.onclick = function () { br.closed[x.dataset.cat] = x.getAttribute('aria-expanded') === 'true'; saveDraft(); $('#xs').innerHTML = sheetHtml(); bindRows(); }; });
+      $$('#xs [data-k]').forEach(function (i) {
+        i.oninput = function () { live(i); };
+        i.onchange = function () { var it = item(i.dataset.k), t = rowState(it).tot; i.value = t > 0 ? n3(t / mult(it)) : ''; };
+        i.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); var all = $$('#xs [data-k]'), ix = all.indexOf(i); if (all[ix + 1]) { all[ix + 1].focus(); all[ix + 1].select(); } else i.blur(); } };
+        i.onfocus = function () { try { i.select(); } catch (e) {} };
+      });
+      $$('#xs [data-u]').forEach(function (x) { x.onclick = function () { var k = x.dataset.u; br.unit[k] = br.unit[k] === 'pack' ? '' : 'pack'; saveDraft(); $('#xs').innerHTML = sheetHtml(); bindRows(); }; });
+      $$('#xs [data-sug]').forEach(function (x) { x.onclick = function () { var k = x.dataset.sug; br.rep[k] = sug[k]; br.src[k] = 'suggested'; saveDraft(); $('#xs').innerHTML = sheetHtml(); bindRows(); $('#xsum').innerHTML = sumHtml(); }; });
+      $$('#xs [data-rm]').forEach(function (x) { x.onclick = function () {
+        var k = x.dataset.rm, old = { q: br.rep[k], s: br.src[k] }; br.rep[k] = 0; saveDraft(); $('#xs').innerHTML = sheetHtml(); bindRows(); $('#xsum').innerHTML = sumHtml();
+        undoToast(k + ' removed.', function () { br.rep[k] = old.q; br.src[k] = old.s; saveDraft(); $('#xs').innerHTML = sheetHtml(); bindRows(); $('#xsum').innerHTML = sumHtml(); });
+      }; });
+    }
+    bindRows();
+    $('#nt').oninput = function () { dr.note = this.value; saveDraft(); };
+    $('#clr').onclick = function () { var old = JSON.stringify(br); dr.br[b] = fillBranch(b); saveDraft(); rerender(); undoToast('Sheet for ' + b + ' reset.', function () { dr.br[b] = JSON.parse(old); saveDraft(); rerender(); }); };
     $('#resug').onclick = function () {
       var f = fillBranch(b), n = 0;
-      f.lines.forEach(function (l) { if (!br.lines.some(function (x) { return x.item === l.item; })) { br.lines.push(l); n++; } });
+      Object.keys(f.rep).forEach(function (k) { if (!(+br.rep[k] > 0)) { br.rep[k] = f.rep[k]; br.src[k] = f.src[k]; if (f.by[k]) br.by[k] = f.by[k]; n++; } else if (f.src[k] === 'requested' && br.src[k] !== 'requested') { br.src[k] = 'requested'; br.by[k] = f.by[k]; br.rep[k] = Math.max(+br.rep[k], f.rep[k]); n++; } });
       f.reqIds.forEach(function (id) { if (br.reqIds.indexOf(id) < 0) br.reqIds.push(id); });
-      sortLines(br.lines); toast(n ? n + ' more item(s) added.' : 'List is already up to date.', n ? 'ok' : 'warn'); vNewAll();
+      saveDraft(); toast(n ? n + ' item(s) added or updated.' : 'Sheet is already up to date.', n ? 'ok' : 'warn'); rerender();
     };
     $('#send').onclick = function () {
-      var e = $('#de'); e.hidden = true;
-      var bad = br.lines.filter(function (l) { return !(+l.qty > 0); })[0];
-      if (bad) { e.textContent = 'Type the quantity for ' + bad.item + ', or remove it.'; e.hidden = false; return; }
-      var L = allLines(br); if (!L.length) { e.textContent = 'Nothing to send yet: type orders for a core item or add items.'; e.hidden = false; return; }
+      var L = allLines(br); if (!L.length) { toast('Nothing to send yet: type amounts or orders for core items.', 'warn'); return; }
       var send = [], follow = [];
-      L.forEach(function (l) { var st = stockOf('Stock Room', l.item); if (st === null || st >= l.qty) send.push(l); else { var av = Math.max(0, n3(st)); if (av > 0) send.push({ item: l.item, qty: av }); follow.push({ item: l.item, qty: n3(l.qty - av) }); } });
-      if (follow.length && !confirm('Kulang sa stock room:\n' + follow.map(function (x) { var it = item(x.item) || {}; return '• ' + x.item + ': kulang ' + fq(x.qty, it.uom); }).join('\n') + '\n\nOK = send what is available now; the rest stays on this DR as “to follow”.\nCancel = go back and change the amounts.')) return;
-      if (!send.length) { e.textContent = 'Nothing is available in the stock room for this DR yet.'; e.hidden = false; return; }
+      L.forEach(function (l) { var st = stockOf('Stock Room', l.item); if (st === null || st >= l.qty) send.push(l); else { var av = Math.max(0, n3(st)); if (av > 0) send.push({ item: l.item, qty: av }); follow.push({ item: l.item, qty: n3(l.qty - av), want: l.qty }); } });
+      review(L, send, follow);
+    };
+    function review(L, send, follow) {
+      var by = {}; L.forEach(function (l) { var it = item(l.item) || { cat: 'Other', uom: '' }; (by[it.cat] = by[it.cat] || []).push(l); });
+      var fm = {}; follow.forEach(function (x) { fm[x.item] = x; });
+      var w = document.createElement('div'); w.className = 'sheet'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true'); w.setAttribute('aria-labelledby', 'rvT');
+      w.innerHTML = '<div class="sheetIn"><h2 id="rvT" style="margin-top:0">Review DR to ' + esc(b) + '</h2><p class="mut">' + L.length + ' item(s)' + (follow.length ? ' · <b class="xsh">' + follow.length + ' short</b>: what the stock room has goes now, the rest stays “to follow”.' : '') + '</p>' +
+        '<div class="rv">' + catOrder().filter(function (c) { return by[c]; }).map(function (c) { return '<h3>' + esc(c) + '</h3>' + by[c].map(function (l) { var it = item(l.item) || { uom: '' }, f = fm[l.item], oc = mt[l.item] && !(+br.rep[l.item] > 0);
+          return '<div class="rvr' + (f ? ' short' : '') + '"><span>' + esc(l.item) + (oc ? ' <span class="xt">core</span>' : '') + (f ? '<br><small class="xsh">short: sends ' + esc(fq(l.qty - f.qty, it.uom)) + ', ' + esc(fq(f.qty, it.uom)) + ' to follow</small>' : '') + '</span><b>' + esc(fq(l.qty, it.uom)) + '</b></div>'; }).join(''); }).join('') + '</div>' +
+        (dr.note ? '<p class="mut">Note: ' + esc(dr.note) + '</p>' : '') +
+        (send.length ? '' : '<div class="err">Nothing is available in the stock room for this DR yet.</div>') +
+        '<div class="row" style="margin-top:12px"><button class="btn" id="rvB" type="button">‹ Back to edit</button><button class="btn p" id="rvG" type="button"' + (send.length ? '' : ' disabled') + '>Sign &amp; send</button></div></div>';
+      document.body.appendChild(w); document.body.style.overflow = 'hidden';
+      function close() { w.remove(); document.body.style.overflow = ''; }
+      $('#rvB', w).onclick = close; $('#rvB', w).focus();
+      w.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
+      $('#rvG', w).onclick = function () { close(); sign(send, follow); };
+    }
+    function sign(send, follow) {
       var mn = Object.keys(br.menus).filter(function (k) { return +br.menus[k] > 0; }).map(function (k) { return k + ' ×' + br.menus[k]; }).join(', ');
       signSheet({ title: 'Sign to send DR to ' + b, sub: send.length + ' item(s)' + (follow.length ? ' · ' + follow.length + ' to follow' : '') + ' · prepared & released by', loc: 'Stock Room', ok: 'Sign & send' }).then(function (sg) {
         if (!sg) return;
+        follow = follow.map(function (x) { return { item: x.item, qty: x.qty }; });
         var f = { to: b, lines: send, follow: follow, reqIds: br.reqIds.slice(), note: (dr.note ? dr.note + (mn ? ' · ' : '') : '') + (mn ? 'Menu: ' + mn : ''), clientId: cid(), sign: sg };
         DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), from: 'Stock Room', to: b, status: 'Pending', createdBy: sg.name, note: f.note,
           follow: follow.map(function (x) { return { item: x.item, uom: (item(x.item) || {}).uom, qty: x.qty, status: 'Pending' }; }),
@@ -507,9 +595,10 @@
         send.forEach(function (l) { var k = 'Stock Room|' + l.item; if (k in D.stock) D.stock[k] = n3(D.stock[k] - l.qty); });
         (INB.requests || []).forEach(function (r) { if (f.reqIds.indexOf(r.id) >= 0) r.status = 'In DR'; });
         keep(LS.drs, DRS); keep(LS.d, D); keep('dginv_inb', INB);
-        enqueue('invDrCreate', [f], 'DR to ' + b); delete dr.br[b]; toast('DR saved for ' + b + (follow.length ? ' · ' + follow.length + ' item(s) to follow.' : '.')); go('drs');
+        enqueue('invDrCreate', [f], 'DR to ' + b); delete dr.br[b]; dr.note = ''; saveDraft(); if (!Object.keys(dr.br).length) keep(NDKEY, null);
+        toast('DR saved for ' + b + (follow.length ? ' · ' + follow.length + ' item(s) to follow.' : '.')); go('drs');
       });
-    };
+    }
   }
 
   function vNewDr(pre) {

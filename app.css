@@ -117,3 +117,29 @@ ul.ing li::before{content:"↳";color:var(--gold);margin-right:4px}ul.ing li spa
 .thumbs{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}.thumbs div{position:relative}.thumbs img{width:110px;height:110px;object-fit:cover;border-radius:10px;border:2px solid #444}
 .thumbs .x{position:absolute;top:-8px;right:-8px;min-width:40px;min-height:40px;border-radius:20px;background:#000;border:2px solid var(--red);color:var(--red);font:700 20px system-ui}
 .sr{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
+/* New DR sheet (Dec 5, 2026) */
+.xbar{position:sticky;top:var(--hh,57px);z-index:4;background:#000;padding:8px 0 6px;border-bottom:1px solid var(--line);margin:0 -2px 8px}
+.xbar .seg button{min-height:44px}.xbar input[type=search]{min-height:44px;font-size:17px;margin-top:8px}
+.xf{display:flex;gap:6px;margin-top:8px;overflow-x:auto}.xf button{flex:0 0 auto;min-height:40px;padding:4px 14px;border-radius:999px;border:2px solid #555;background:#0d0d0d;color:#fff;font:700 15px system-ui}
+.xf button[aria-pressed=true]{background:var(--gold);border-color:var(--gold);color:#000}
+.xcore{padding:8px 10px}.xcg{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:6px}
+.xm{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;border:1px solid #4a3a12;border-radius:10px;padding:4px 4px 4px 10px;font-size:15px}.xm.on{background:#2a1f08;border-color:var(--gold)}
+.xst{display:flex;align-items:center;gap:2px;flex:0 0 auto}.xst button{width:40px;height:40px;border-radius:8px;border:2px solid #555;background:#0d0d0d;color:var(--gold2);font:700 20px system-ui}
+.xst input{width:52px;min-height:40px;height:40px;font-size:17px;padding:4px 6px;font-weight:700}
+.xhead{display:flex;justify-content:space-between;font-size:13px;color:var(--mut);padding:6px 4px;border-bottom:1px solid var(--line)}
+.xcat{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;min-height:44px;margin-top:6px;padding:6px 10px;background:#1a1a1a;border:0;border-radius:8px;color:var(--gold2);font:700 16px system-ui;text-align:left}
+.xcat .mut{font-weight:600;font-size:14px}.xsh{color:var(--red)}
+.xr{display:grid;grid-template-columns:minmax(0,1fr) 138px 44px;gap:6px;align-items:center;padding:5px 4px 5px 8px;border-bottom:1px solid #262626;border-left:4px solid transparent}
+.xr.req{border-left-color:#4da3ff}.xr.sug{border-left-color:#777}.xr.short{border-left-color:var(--red);background:#1c0b0b}
+.xn{min-width:0;font-size:16px;line-height:1.25}.xn b{font-weight:600}.xn small{display:block;color:var(--mut);font-size:13px}.xc{color:var(--gold2)}
+.xt{font-size:12px;font-weight:700;color:var(--mut);border:1px solid #555;border-radius:8px;padding:0 6px;white-space:nowrap}.xr.req .xt{color:#9fd0ff;border-color:#4da3ff}.xr.short .xt{color:var(--red);border-color:var(--red)}
+.xi{display:flex;align-items:center;gap:4px}.xi input{min-height:44px;height:44px;font-size:20px;font-weight:700;padding:4px 8px}
+.xr.short .xi input{border-color:var(--red);color:#ffd0d0}
+.xu,.xu0{flex:0 0 46px;min-height:44px;font:700 13px system-ui;color:var(--mut);text-align:center}.xu{border-radius:8px;border:2px dashed #666;background:none;color:var(--gold2)}.xu0{line-height:44px}
+.xa{display:flex;flex-direction:column;gap:2px;align-items:center}.xa button{width:40px;height:30px;border-radius:8px;background:none;border:1px solid #555;font:700 17px system-ui}.xs{color:#9fd0ff}.xx{color:var(--red)}
+.xfoot{position:sticky;bottom:72px;z-index:4;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;padding:10px 12px;background:#141414;border:2px solid var(--gold);border-radius:12px;font-size:15px}
+.xfoot .btn{flex:0 0 auto}
+.rv h3{margin:12px 0 4px}.rvr{display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #262626;font-size:16px}.rvr.short{background:#1c0b0b}
+.sheetIn .rv{max-height:55vh;overflow:auto}
+@media(max-width:380px){.xr{grid-template-columns:minmax(0,1fr) 118px 40px}.xu,.xu0{flex-basis:40px}}
+.xm>span:first-child{flex:1;min-width:0;line-height:1.2}
