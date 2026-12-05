@@ -2,10 +2,10 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.4';
+  var VER = '1.5';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
-  var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] };
+  var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] }, INB = load('dginv_inb') || { requests: [], follow: [], incidents: [], types: ['Spoilage', 'Wrong punch', 'Customer complaint', 'Staff fault'] }, askDraft = {}, incDraft = null;
 
   /* ---------- small helpers ---------- */
   function load(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch (e) { return null; } }
@@ -101,7 +101,7 @@
       return call(job.fn, [S.token].concat(job.args)).then(function (r) {
         Q = Q.filter(function (j) { return j.id !== job.id; }); keep(LS.q, Q);
         if (job.fn === 'invStockIn' && r && r.message) { keep('dginv_lastmsg', r.message); }
-        if (job.fn === 'invStockIn' && r && r.pending) loadReqs().then(function () { if (view === 'stockin' || view === 'home') render(); });
+        if ((job.fn === 'invStockIn' && r && r.pending) || /^inv(Req|Inc)Submit$|^invDrCreate$/.test(job.fn)) loadReqs().then(function () { if (view === 'stockin' || view === 'home') render(); });
         toast('Sent: ' + job.label); return next();
       }, function (e) {
         if (e.net) throw e;
@@ -129,14 +129,17 @@
     }).catch(function (e) { if (!quiet) toast(e.message, 'err'); });
   }
 
-  function loadReqs() { return api('invStockInReqs').then(function (r) { REQ = r; keep('dginv_req', REQ); }, function () {}); }
+  function loadReqs() { return api('invInbox').then(function (r) { INB = r; REQ = r.si; keep('dginv_inb', INB); keep('dginv_req', REQ); }, function () {}); }
 
   /* ---------- shell ---------- */
   function tabs() {
     var t = [['home', 'Home'], ['drs', 'DRs']];
     if (myLocs().indexOf('Stock Room') >= 0) t.push(['newdr', 'New DR']);
-    t.push(['count', 'Count'], ['stock', 'Stock'], ['calc', 'Calculator']);
+    if (myLocs().some(function (l) { return l !== 'Stock Room'; })) t.push(['ask', 'Request']);
+    t.push(['count', 'Count'], ['stock', 'Stock']);
     t.push(['stockin', D && D.me && D.me.stockIn && REQ.pending.length ? 'Stock In (' + REQ.pending.length + ')' : 'Stock In']);
+    var ip = D && D.me && D.me.mgr ? (INB.incidents || []).filter(function (r) { return r.status === 'Pending'; }).length : 0;
+    t.push(['inc', ip ? 'Report IR (' + ip + ')' : 'Report IR']);
     t.push(['more', 'More']);
     return t;
   }
@@ -163,7 +166,7 @@
   function render(arg) {
     if (!S) return vLogin();
     if (!D) { root.innerHTML = '<main class="wrap"><div class="hero"><img src="logo.png" alt="Dandelions Gourmet"></div><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
-    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint }[view] || vHome)(arg);
+    ({ home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint, ask: vAsk, inc: vInc, incv: vIncV }[view] || vHome)(arg);
   }
 
   /* ---------- login ---------- */
@@ -196,6 +199,14 @@
     locs.forEach(function (l) { D.items.forEach(function (it) { var s = stockOf(l, it.item), p = it.par[l] && it.par[l].par; if (s !== null && p !== null && s < p) low++; }); });
     var h = '<h1>Hi, ' + esc(S.name.split(' ')[0]) + '</h1><p class="mut">Your locations: ' + esc(locs.join(', ')) + '</p>' +
       '<div class="kpi"><div><b>' + pend.length + '</b>DR to receive</div><div><b>' + mm.length + '</b>Mismatch</div><div><b>' + low + '</b>Below par</div></div>';
+    var sr = locs.indexOf('Stock Room') >= 0, todo = [];
+    var incP = D.me.mgr ? (INB.incidents || []).filter(function (r) { return r.status === 'Pending'; }) : [];
+    if (incP.length) todo.push('<button class="todo" data-go="inc"><b>' + incP.length + '</b> IR to approve <span>›</span></button>');
+    if (D.me.stockIn && REQ.pending.length) todo.push('<button class="todo" data-go="stockin"><b>' + REQ.pending.length + '</b> Stock In to approve <span>›</span></button>');
+    if (sr) { var rq = BR.map(function (b) { var n = openReqs(b).length; return n ? b + ' ' + n : ''; }).filter(String); if (rq.length) todo.push('<button class="todo" data-go="newdr"><b>' + rq.length + '</b> branch(es) requested items: ' + esc(rq.join(' · ')) + ' <span>›</span></button>'); }
+    var fo = (INB.follow || []), fdr = []; fo.forEach(function (x) { if (fdr.indexOf(x.drNo) < 0) fdr.push(x.drNo); });
+    if (fo.length && (sr || D.me.mgr)) todo.push('<div class="todo"><b>' + fo.length + '</b> item(s) still to follow: ' + fdr.map(function (n) { return '<button class="btn sm" data-dr="' + esc(n) + '">' + esc(n) + '</button>'; }).join(' ') + '</div>');
+    if (todo.length) h += '<h2>To do</h2>' + todo.join('');
     if (D.me.stockIn && REQ.pending.length) h += '<h2>Stock In to approve</h2>' + reqItems(REQ.pending);
     if (pend.length) h += '<h2>To receive</h2>' + drItems(pend);
     if (mm.length) h += '<h2>Needs IR</h2>' + drItems(mm);
@@ -266,12 +277,24 @@
       h += '<ul class="list">' + d.lines.map(function (l) { return '<li><div class="n"><b>' + esc(l.item) + '</b><small>sent ' + esc(fq(l.sent, l.uom)) + (l.received !== null ? ' · received ' + esc(fq(l.received, l.uom)) : '') + (l.weighed !== null && l.weighed !== undefined ? ' (weighed ' + esc(fq(l.weighed, l.uom)) + ', within ' + tol + ')' : '') + (l.reason ? ' · ' + esc(l.reason) + ': ' + esc(l.explain) : '') + '</small></div>' + (l.diff ? '<span class="q low">' + (l.diff > 0 ? '+' : '') + esc(n3(l.diff)) + '</span>' : (l.received !== null ? '<span class="q good">✓</span>' : '')) + '</li>'; }).join('') + '</ul>';
     }
     if (d.status === 'Mismatch') h = h.replace('<ul class="list">', irForm(d) + '<h2>Items</h2><ul class="list">');
+    var fol = d.follow || [], folP = fol.filter(function (x) { return x.status === 'Pending'; });
+    if (fol.length) h += '<div class="card"><h2 style="margin-top:0">To follow' + (folP.length ? ' (' + folP.length + ')' : '') + '</h2><p class="mut">Not enough in the stock room when this DR was sent.</p><ul class="list">' + fol.map(function (x) {
+      return '<li><div class="n"><b>' + esc(x.item) + '</b><small>' + esc(fq(x.qty, x.uom)) + (x.partDr ? ' · sent in ' + esc(x.partDr) : '') + (x.note ? ' · ' + esc(x.note) : '') + '</small></div><span class="pill st-' + (x.status === 'Pending' ? 'Pending' : x.status === 'Sent' ? 'Complete' : 'Cancelled') + '">' + esc(x.status === 'Pending' ? 'To follow' : x.status) + '</span>' +
+        (D.me.mgr && x.status === 'Pending' && x.id ? '<button class="btn sm red" data-fc="' + esc(x.id) + '">Close</button>' : '') + '</li>'; }).join('') + '</ul>' +
+      (folP.length && !sending && myLocs().indexOf('Stock Room') >= 0 ? '<button class="btn p full" id="sfu">Send follow-up (part 2)</button>' : '') + '</div>';
     var mgrAct = D.me.mgr && d.status === 'Pending' && !sending;
     var canNote = D.me.mgr && !sending && !d.notedBy && d.status !== 'Cancelled' && d.status !== 'Pending';
     if (canNote) h += '<div class="card"><h2 style="margin-top:0">Manager</h2><button class="btn p" id="nt1">Note &amp; sign this DR</button><p class="mut">Fills “Noted by (manager)” on the printout. Needs internet.</p></div>';
     if (mgrAct) h += '<div class="card"><h2 style="margin-top:0">Manager</h2><div class="row"><button class="btn" id="ed">Edit / add / remove items</button><button class="btn red" id="cx">Cancel DR</button></div><p class="mut">Only while the branch has not received it. Needs internet.</p></div>';
     shell(h);
     if ($('#prt')) $('#prt').onclick = function () { go('print', d.drNo); };
+    if ($('#sfu')) $('#sfu').onclick = function () { go('newdr', { parent: d.drNo, to: d.to, note: 'Follow-up of ' + d.drNo, lines: folP.map(function (x) { var st = stockOf('Stock Room', x.item); return { item: x.item, qty: st === null ? x.qty : Math.max(0, Math.min(x.qty, n3(st))) || x.qty }; }) }); };
+    $$('[data-fc]').forEach(function (bt) { bt.onclick = function () {
+      if (!navigator.onLine) { toast('Needs internet.', 'warn'); return; }
+      var why = prompt('Close this follow-up? Reason (required):', ''); if (!why || !why.trim()) return;
+      signSheet({ title: 'Sign to close the follow-up', loc: 'Stock Room' }).then(function (sg) { if (!sg) return; busy(bt, '…');
+        api('invFollowClose', bt.dataset.fc, why, sg).then(function () { toast('Follow-up closed.'); refresh(true).then(function () { vDr(d.drNo); }); }, function (x) { unbusy(bt); toast(x.message, 'err'); }); });
+    }; });
     if (canNote) $('#nt1').onclick = function () {
       var b = this; if (!navigator.onLine) { toast('Needs internet.', 'warn'); return; }
       signSheet({ title: 'Sign as manager (noted by)', sub: d.drNo, loc: d.to }).then(function (sg) { if (!sg) return; busy(b, 'Saving…');
@@ -392,103 +415,115 @@
     return r.lines.filter(function (l) { return l.qty > 0; }).map(function (l) { var it = item(ingName(l.item)); return { item: it ? it.item : ingName(l.item), ok: !!it, uom: it ? it.uom : l.uom, qty: n3(n * l.qty), per: l.qty }; });
   }
   function ingText(r) { return r.lines.filter(function (l) { return l.qty > 0; }).map(function (l) { return ingName(l.item) + ' ' + l.qty + (l.uom === 'g' || l.uom === 'ml' ? l.uom : ' ' + l.uom); }).join(' · '); }
+  function ingHtml(r, n) {
+    return menuLines(r, n > 0 ? n : 1).map(function (x) {
+      return '<li><span>' + esc(x.item) + ' <small>' + esc(fq(x.per, x.uom)) + ' / order</small></span>' + (n > 0 ? '<b>' + esc(fq(x.qty, x.uom)) + '</b>' : '<b class="mut">—</b>') + (x.ok ? '' : '<em class="warn">not in the item list: not sent</em>') + '</li>';
+    }).join('');
+  }
 
-  /* ---------- new DR: replenish all branches at once ---------- */
+  /* ---------- new DR: one branch at a time, the list is already filled ---------- */
   var BR = ['LP', 'Bacoor', 'Dasma'];
-  function suggestAll(dr) {
-    var add = 0;
-    BR.forEach(function (b) {
-      var L = dr.br[b].lines;
-      D.items.forEach(function (it) { var q = predict(b, it.item); if (q && !L.some(function (l) { return l.item === it.item; })) { L.push({ item: it.item, qty: q, auto: true }); add++; } });
-      L.sort(function (a, c) { var x = item(a.item) || {}, y = item(c.item) || {}; return String(x.cat || '').localeCompare(String(y.cat || '')) || a.item.localeCompare(c.item); });
+  function openReqs(b) { return (INB.requests || []).filter(function (r) { return r.location === b && r.status === 'Requested'; }); }
+  function sortLines(L) { L.sort(function (a, c) { var x = item(a.item) || {}, y = item(c.item) || {}; return String(x.cat || '').localeCompare(String(y.cat || '')) || a.item.localeCompare(c.item); }); }
+  function fillBranch(b) {
+    var br = { lines: [], menus: {}, reqIds: [] };
+    D.items.forEach(function (it) { var q = predict(b, it.item); if (q) br.lines.push({ item: it.item, qty: q, src: 'suggested' }); });
+    openReqs(b).forEach(function (r) {
+      var x = br.lines.filter(function (l) { return l.item === r.item; })[0];
+      if (x) { x.qty = Math.max(+x.qty || 0, r.request); x.src = 'requested'; x.by = r.by; } else br.lines.push({ item: r.item, qty: r.request, src: 'requested', by: r.by });
+      br.reqIds.push(r.id);
     });
-    return add;
+    sortLines(br.lines); return br;
+  }
+  function menuTotals(br) {
+    var m = {};
+    Object.keys(br.menus).forEach(function (k) { var r = recipe(k), n = +br.menus[k]; if (r && n > 0) menuLines(r, n).forEach(function (x) { if (x.ok) m[x.item] = n3((m[x.item] || 0) + x.qty); }); });
+    return m;
   }
   function allLines(br) {
-    var m = {}, order = [];
+    var m = {}, order = [], mt = menuTotals(br);
     function add(name, q) { if (!(q > 0)) return; if (!(name in m)) { m[name] = 0; order.push(name); } m[name] = n3(m[name] + q); }
     br.lines.forEach(function (l) { add(l.item, +l.qty); });
-    (br.menus || []).forEach(function (mn) { var r = recipe(mn.menu); if (r && +mn.n > 0) menuLines(r, +mn.n).forEach(function (x) { if (x.ok) add(x.item, x.qty); }); });
+    Object.keys(mt).forEach(function (k) { add(k, mt[k]); });
     return order.map(function (k) { return { item: k, qty: m[k] }; });
   }
   function vNewAll(pre) {
-    if (pre || !draftDR || !draftDR.br) {
-      draftDR = { br: {}, note: '' }; BR.forEach(function (b) { draftDR.br[b] = { lines: [], menus: [], open: true }; });
-      suggestAll(draftDR);
-      if (pre && pre.to && draftDR.br[pre.to]) pre.lines.forEach(function (l) { var L = draftDR.br[pre.to].lines, x = L.filter(function (y) { return y.item === l.item; })[0]; if (x) x.qty = l.qty; else L.push({ item: l.item, qty: l.qty }); });
-      if (pre && pre.note) draftDR.note = pre.note;
-    }
-    var dr = draftDR, need = {};
-    BR.forEach(function (b) { dr.br[b].menus = dr.br[b].menus || []; allLines(dr.br[b]).forEach(function (l) { need[l.item] = (need[l.item] || 0) + l.qty; }); });
-    var short = Object.keys(need).filter(function (k) { var s = stockOf('Stock Room', k); return s !== null && need[k] > s; });
-    var total = BR.reduce(function (n, b) { return n + allLines(dr.br[b]).length; }, 0);
-    var h = '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma). Items each branch needs are listed already: suggested = average daily use × ' + (D.cover || 2) + ' days + par − what the branch has now. Check the amounts, remove what you won\'t send, and add any item.</p>' +
-      '<p><button class="btn sm" id="resug" type="button">↻ Re-check suggestions</button></p>' +
-      (short.length ? '<div class="err" role="alert"><b>Not enough in the stock room:</b><br>' + short.map(function (k) { var it = item(k) || {}; return esc(k) + ': need ' + esc(fq(need[k], it.uom)) + ', have ' + esc(fq(stockOf('Stock Room', k), it.uom)); }).join('<br>') + '</div>' : '') +
-      BR.map(function (b) {
-        var L = dr.br[b].lines, M = dr.br[b].menus, n = allLines(dr.br[b]).length, avail = menusFor(b);
-        var core = '<div class="core"><h3>Core items (by orders)</h3><p class="mut">Pick a menu item and type the number of orders. Its ingredients are added to this DR.</p>' +
-          M.map(function (mn, mi) { var r = recipe(mn.menu); if (!r) return '';
-            return '<div class="cg"><div class="cgh"><b>' + esc(mn.menu) + '</b><label class="sr" for="mo_' + b + '_' + mi + '">Orders of ' + esc(mn.menu) + '</label><input id="mo_' + b + '_' + mi + '" type="number" inputmode="numeric" min="0" step="1" data-mb="' + b + '" data-mi="' + mi + '" value="' + esc(mn.n) + '"><span class="mut">orders</span><button type="button" class="x" data-mxb="' + b + '" data-mx="' + mi + '" aria-label="Remove ' + esc(mn.menu) + '">×</button></div>' +
-              '<ul class="ing">' + menuLines(r, +mn.n || 0).map(function (x) { return '<li><span>' + esc(x.item) + ' <small>(' + esc(x.per) + ' ' + esc(x.uom) + ' each)</small></span><b>' + esc(fq(x.qty, x.uom)) + '</b>' + (x.ok ? '' : '<em class="warn">not in item list, not sent</em>') + '</li>'; }).join('') + '</ul></div>'; }).join('') +
-          (avail.length ? '<div class="row" style="align-items:flex-end"><div style="flex:2"><label for="ms_' + b + '">Menu item</label><select id="ms_' + b + '"><option value="">Pick…</option>' + avail.map(function (r) { return '<option' + (M.some(function (x) { return x.menu === r.menu; }) ? ' disabled' : '') + '>' + esc(r.menu) + '</option>'; }).join('') + '</select></div>' +
-            '<div><label for="mn_' + b + '">Orders</label><input id="mn_' + b + '" type="number" inputmode="numeric" min="1" step="1"></div><button type="button" class="btn sm" data-ma="' + b + '" style="flex:0 0 auto">Add</button></div>' : '<p class="mut">No menu items set up.</p>') + '</div>';
-        return '<div class="card brc' + bc(b) + '"><h2 style="margin-top:0">' + esc(b) + ' <small class="mut">· ' + n + ' item' + (n === 1 ? '' : 's') + ' to send</small></h2>' + core + '<h3>Other items</h3>' +
-          (L.length ? L.map(function (l, i) { var it = item(l.item) || { uom: '' }, has = stockOf(b, l.item), sr = stockOf('Stock Room', l.item), sg = predict(b, l.item);
-            return '<div class="ln"><div><b>' + esc(l.item) + '</b><br><small class="mut">' + esc(b) + ' has ' + esc(has === null ? '—' : fq(has, it.uom)) + ' · stock room ' + esc(sr === null ? '—' : fq(sr, it.uom)) + (sg ? ' · <b style="color:var(--gold2)">suggested ' + esc(fq(sg, it.uom)) + '</b>' : '') + '</small></div><label class="sr" for="q_' + b + '_' + i + '">Quantity of ' + esc(l.item) + ' for ' + esc(b) + '</label><input id="q_' + b + '_' + i + '" type="number" inputmode="decimal" step="any" min="0" data-b="' + b + '" data-i="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-db="' + b + '" data-del="' + i + '" aria-label="Remove ' + esc(l.item) + ' from ' + esc(b) + '">×</button></div>'; }).join('')
-            : '<p class="mut">Nothing needed right now' + (D.usage && Object.keys(D.usage).some(function (k) { return k.indexOf(b + '|') === 0; }) ? '.' : ' (no daily counts yet at ' + esc(b) + ').') + '</p>') +
-          '<label for="pk_' + b + '" style="margin-top:10px">Add item for ' + esc(b) + '</label><div class="pick"><input id="pk_' + b + '" placeholder="Type to search, e.g. cab"></div></div>';
-      }).join('') +
-      '<label for="nt">Note (optional, goes on every DR)</label><input id="nt" value="' + esc(dr.note) + '" placeholder="e.g. via Lalamove, rider name">' +
-      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">Send ' + BR.filter(function (b) { return allLines(dr.br[b]).length; }).length + ' DR(s) · ' + total + ' item(s)</button>';
+    if (pre || !draftDR || !draftDR.br || !draftDR.cur) draftDR = { br: {}, note: '', cur: (pre && pre.to) || load('dginv_nbr') || 'LP' };
+    var dr = draftDR, b = dr.cur; if (BR.indexOf(b) < 0) b = dr.cur = 'LP';
+    if (!dr.br[b]) dr.br[b] = fillBranch(b);
+    var br = dr.br[b];
+    if (pre && pre.lines) { pre.lines.forEach(function (l) { var x = br.lines.filter(function (y) { return y.item === l.item; })[0]; if (x) x.qty = l.qty; else br.lines.push({ item: l.item, qty: l.qty, src: 'calculator' }); }); sortLines(br.lines); if (pre.note) dr.note = pre.note; }
+    var nReq = br.reqIds.length, mt = menuTotals(br), all = allLines(br);
+    var h = '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma). Pick the branch: what it needs is already listed. Check the amounts, then send.</p>' +
+      '<div class="seg">' + BR.map(function (x) { var rq = openReqs(x).length; return '<button type="button" class="' + bc(x) + '" aria-pressed="' + (x === b) + '" data-nb="' + x + '">' + x + (rq ? ' <span class="badge">' + rq + '</span>' : '') + '</button>'; }).join('') + '</div>' +
+      '<div class="card brc' + bc(b) + '" style="margin-top:12px"><h2 style="margin-top:0">' + esc(b) + ' <small class="mut" id="ntot">· ' + all.length + ' item' + (all.length === 1 ? '' : 's') + ' to send</small></h2>' +
+      (nReq ? '<p class="okb">' + nReq + ' item(s) requested by ' + esc(b) + ' are included (marked “requested”).</p>' : '') +
+      '<div class="core"><h3>Core items · type the expected orders</h3><p class="mut">Each menu item shows the ingredients that go with it. Type the orders and the amounts fill in.</p>' +
+      menusFor(b).map(function (r, mi) { var n = +br.menus[r.menu] || 0;
+        return '<div class="cg' + (n > 0 ? ' on' : '') + '" id="cg' + mi + '"><div class="cgh"><b>' + esc(r.menu) + '</b><label class="sr" for="mo' + mi + '">Orders of ' + esc(r.menu) + '</label><input id="mo' + mi + '" type="number" inputmode="numeric" min="0" step="1" placeholder="0" data-mo="' + esc(r.menu) + '" data-mi="' + mi + '" value="' + (n || '') + '"><span class="mut">orders</span></div><ul class="ing" id="ing' + mi + '">' + ingHtml(r, n) + '</ul></div>'; }).join('') + '</div>' +
+      '<h3>Replenish items</h3><p class="mut">Suggested from daily counts and par' + (nReq ? ', plus branch requests' : '') + '. Change any amount or remove a line.</p>' +
+      (br.lines.length ? br.lines.map(function (l, i) { var it = item(l.item) || { uom: '' }, has = stockOf(b, l.item), sr = stockOf('Stock Room', l.item);
+        return '<div class="ln"><div><b>' + esc(l.item) + '</b>' + (l.src === 'requested' ? ' <span class="tag req">requested' + (l.by ? ' · ' + esc(l.by) : '') + '</span>' : l.src === 'suggested' ? ' <span class="tag">suggested</span>' : '') +
+          '<br><small class="mut">' + esc(b) + ' has ' + esc(has === null ? '—' : fq(has, it.uom)) + ' · stock room ' + esc(sr === null ? '—' : fq(sr, it.uom)) + (mt[l.item] ? ' · <b style="color:var(--gold2)">+' + esc(fq(mt[l.item], it.uom)) + ' from core items</b>' : '') + '</small></div>' +
+          '<label class="sr" for="q' + i + '">Quantity of ' + esc(l.item) + '</label><input id="q' + i + '" type="number" inputmode="decimal" step="any" min="0" data-li="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-ld="' + i + '" aria-label="Remove ' + esc(l.item) + '">×</button></div>'; }).join('')
+        : '<p class="mut">Nothing suggested yet' + (D.usage && Object.keys(D.usage).some(function (k) { return k.indexOf(b + '|') === 0; }) ? '.' : ' (no daily counts at ' + esc(b) + ' yet).') + '</p>') +
+      '<label for="pkn" style="margin-top:12px">Add more items</label><div class="pick"><input id="pkn" placeholder="Type to search, e.g. cab"></div>' +
+      '<p><button class="btn sm" id="resug" type="button">↻ Re-check suggestions &amp; requests</button></p></div>' +
+      '<label for="nt">Note (optional)</label><input id="nt" value="' + esc(dr.note) + '" placeholder="e.g. via Lalamove, rider name">' +
+      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">Send DR to ' + esc(b) + '</button>';
     shell(h);
-    BR.forEach(function (b) {
-      picker($('#pk_' + b), function (it) { if (!it) return; var L = dr.br[b].lines; if (L.some(function (l) { return l.item === it.item; })) { toast(it.item + ' is already on the ' + b + ' list.', 'warn'); return; } L.push({ item: it.item, qty: predict(b, it.item) || '' }); vNewAll(); setTimeout(function () { var q = $('#q_' + b + '_' + (L.length - 1)); if (q) { q.focus(); q.scrollIntoView({ block: 'center' }); } }, 50); });
+    function totals() { var n = allLines(br).length; $('#ntot').textContent = '· ' + n + ' item' + (n === 1 ? '' : 's') + ' to send'; }
+    $$('[data-nb]').forEach(function (x) { x.onclick = function () { dr.cur = x.dataset.nb; keep('dginv_nbr', dr.cur); vNewAll(); }; });
+    $$('[data-mo]').forEach(function (i) {
+      i.oninput = function () { var r = recipe(i.dataset.mo), n = +i.value || 0; br.menus[i.dataset.mo] = n; $('#ing' + i.dataset.mi).innerHTML = ingHtml(r, n); $('#cg' + i.dataset.mi).className = 'cg' + (n > 0 ? ' on' : ''); totals(); };
+      i.onchange = function () { var y = window.scrollY, id = i.id; vNewAll(); window.scrollTo(0, y); };
     });
-    $$('[data-b]').forEach(function (i) { i.oninput = function () { dr.br[i.dataset.b].lines[+i.dataset.i].qty = i.value; }; });
-    $$('[data-db]').forEach(function (x) { x.onclick = function () { var y = window.scrollY; dr.br[x.dataset.db].lines.splice(+x.dataset.del, 1); vNewAll(); window.scrollTo(0, y); }; });
-    $$('[data-ma]').forEach(function (bt) { bt.onclick = function () {
-      var b = bt.dataset.ma, mn = $('#ms_' + b).value, n = +$('#mn_' + b).value;
-      if (!mn) { toast('Pick a menu item.', 'warn'); return; } if (!(n > 0)) { toast('Type the number of orders.', 'warn'); $('#mn_' + b).focus(); return; }
-      var y = window.scrollY; dr.br[b].menus.push({ menu: mn, n: n }); vNewAll(); window.scrollTo(0, y);
-    }; });
-    $$('[data-mb]').forEach(function (i) { i.onchange = function () { var y = window.scrollY; dr.br[i.dataset.mb].menus[+i.dataset.mi].n = +i.value || 0; vNewAll(); window.scrollTo(0, y); }; });
-    $$('[data-mxb]').forEach(function (x) { x.onclick = function () { var y = window.scrollY; dr.br[x.dataset.mxb].menus.splice(+x.dataset.mx, 1); vNewAll(); window.scrollTo(0, y); }; });
+    $$('[data-li]').forEach(function (i) { i.oninput = function () { br.lines[+i.dataset.li].qty = i.value; totals(); }; });
+    $$('[data-ld]').forEach(function (x) { x.onclick = function () { var y = window.scrollY; br.lines.splice(+x.dataset.ld, 1); vNewAll(); window.scrollTo(0, y); }; });
+    picker($('#pkn'), function (it) { if (!it) return; if (br.lines.some(function (l) { return l.item === it.item; })) { toast(it.item + ' is already on the list.', 'warn'); return; } br.lines.push({ item: it.item, qty: predict(b, it.item) || '', src: 'added' }); vNewAll(); setTimeout(function () { var q = $('#q' + (br.lines.length - 1)); if (q) { q.focus(); q.scrollIntoView({ block: 'center' }); } }, 50); });
     $('#nt').oninput = function () { dr.note = this.value; };
-    $('#resug').onclick = function () { var n = suggestAll(dr); toast(n ? n + ' more item(s) added.' : 'List is already up to date.', n ? 'ok' : 'warn'); vNewAll(); };
+    $('#resug').onclick = function () {
+      var f = fillBranch(b), n = 0;
+      f.lines.forEach(function (l) { if (!br.lines.some(function (x) { return x.item === l.item; })) { br.lines.push(l); n++; } });
+      f.reqIds.forEach(function (id) { if (br.reqIds.indexOf(id) < 0) br.reqIds.push(id); });
+      sortLines(br.lines); toast(n ? n + ' more item(s) added.' : 'List is already up to date.', n ? 'ok' : 'warn'); vNewAll();
+    };
     $('#send').onclick = function () {
       var e = $('#de'); e.hidden = true;
-      var go1 = BR.filter(function (b) { return dr.br[b].lines.length || allLines(dr.br[b]).length; });
-      if (!go1.length) { e.textContent = 'Add at least one item.'; e.hidden = false; return; }
-      for (var k = 0; k < go1.length; k++) { var bad = dr.br[go1[k]].lines.filter(function (l) { return !(+l.qty > 0); })[0]; if (bad) { e.textContent = 'Type the quantity for ' + bad.item + ' (' + go1[k] + '), or remove it.'; e.hidden = false; return; } }
-      var nd = {}; go1.forEach(function (b) { allLines(dr.br[b]).forEach(function (l) { nd[l.item] = (nd[l.item] || 0) + l.qty; }); });
-      short = Object.keys(nd).filter(function (k) { var s = stockOf('Stock Room', k); return s !== null && nd[k] > s; });
-      if (short.length && !confirm('The stock room may not have enough of: ' + short.join(', ') + '. Send anyway?')) return;
-      signSheet({ title: 'Sign to send ' + go1.length + ' DR(s)', sub: go1.join(', ') + ' · prepared & released by', loc: 'Stock Room', ok: 'Sign & send' }).then(function (sg) { if (sg) sendAll(go1, sg); });
-    };
-    function sendAll(go1, sg) {
-      go1.forEach(function (b) {
-        var mn = dr.br[b].menus.filter(function (x) { return +x.n > 0; }).map(function (x) { return x.menu + ' ×' + x.n; }).join(', ');
-        var lines = allLines(dr.br[b]), f = { to: b, lines: lines, note: (dr.note ? dr.note + (mn ? ' · ' : '') : '') + (mn ? 'Menu: ' + mn : ''), clientId: cid(), sign: sg };
-        DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), from: 'Stock Room', to: b, status: 'Pending', createdBy: sg.name, note: dr.note, lines: lines.map(function (l) { return { item: l.item, uom: (item(l.item) || {}).uom, sent: l.qty, received: null, diff: null }; }) });
-        lines.forEach(function (l) { var kk = 'Stock Room|' + l.item; if (kk in D.stock) D.stock[kk] = n3(D.stock[kk] - l.qty); });
-        enqueue('invDrCreate', [f], 'DR to ' + b);
+      var bad = br.lines.filter(function (l) { return !(+l.qty > 0); })[0];
+      if (bad) { e.textContent = 'Type the quantity for ' + bad.item + ', or remove it.'; e.hidden = false; return; }
+      var L = allLines(br); if (!L.length) { e.textContent = 'Nothing to send yet: type orders for a core item or add items.'; e.hidden = false; return; }
+      var send = [], follow = [];
+      L.forEach(function (l) { var st = stockOf('Stock Room', l.item); if (st === null || st >= l.qty) send.push(l); else { var av = Math.max(0, n3(st)); if (av > 0) send.push({ item: l.item, qty: av }); follow.push({ item: l.item, qty: n3(l.qty - av) }); } });
+      if (follow.length && !confirm('Kulang sa stock room:\n' + follow.map(function (x) { var it = item(x.item) || {}; return '• ' + x.item + ': kulang ' + fq(x.qty, it.uom); }).join('\n') + '\n\nOK = send what is available now; the rest stays on this DR as “to follow”.\nCancel = go back and change the amounts.')) return;
+      if (!send.length) { e.textContent = 'Nothing is available in the stock room for this DR yet.'; e.hidden = false; return; }
+      var mn = Object.keys(br.menus).filter(function (k) { return +br.menus[k] > 0; }).map(function (k) { return k + ' ×' + br.menus[k]; }).join(', ');
+      signSheet({ title: 'Sign to send DR to ' + b, sub: send.length + ' item(s)' + (follow.length ? ' · ' + follow.length + ' to follow' : '') + ' · prepared & released by', loc: 'Stock Room', ok: 'Sign & send' }).then(function (sg) {
+        if (!sg) return;
+        var f = { to: b, lines: send, follow: follow, reqIds: br.reqIds.slice(), note: (dr.note ? dr.note + (mn ? ' · ' : '') : '') + (mn ? 'Menu: ' + mn : ''), clientId: cid(), sign: sg };
+        DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), from: 'Stock Room', to: b, status: 'Pending', createdBy: sg.name, note: f.note,
+          follow: follow.map(function (x) { return { item: x.item, uom: (item(x.item) || {}).uom, qty: x.qty, status: 'Pending' }; }),
+          lines: send.map(function (l) { return { item: l.item, uom: (item(l.item) || {}).uom, sent: l.qty, received: null, diff: null }; }) });
+        send.forEach(function (l) { var k = 'Stock Room|' + l.item; if (k in D.stock) D.stock[k] = n3(D.stock[k] - l.qty); });
+        (INB.requests || []).forEach(function (r) { if (f.reqIds.indexOf(r.id) >= 0) r.status = 'In DR'; });
+        keep(LS.drs, DRS); keep(LS.d, D); keep('dginv_inb', INB);
+        enqueue('invDrCreate', [f], 'DR to ' + b); delete dr.br[b]; toast('DR saved for ' + b + (follow.length ? ' · ' + follow.length + ' item(s) to follow.' : '.')); go('drs');
       });
-      keep(LS.drs, DRS); keep(LS.d, D); draftDR = null; toast(go1.length + ' DR(s) saved: ' + go1.join(', ') + '.'); go('drs');
-    }
+    };
   }
 
   function vNewDr(pre) {
     if (myLocs().indexOf('Stock Room') < 0) return go('home');
-    if (!(pre ? pre.editNo : draftDR && draftDR.editNo)) return vNewAll(pre);
+    if (!(pre ? (pre.editNo || pre.parent) : draftDR && (draftDR.editNo || draftDR.parent))) return vNewAll(pre);
     draftDR = pre || draftDR || { to: '', lines: [], note: '' };
     var dr = draftDR;
-    var h = (dr.editNo ? '<p><button class="btn sm" id="ebk" type="button">‹ Cancel edit</button></p><h1>Edit ' + esc(dr.editNo) + '</h1><p class="mut">Change amounts, add or remove items. Saving updates the stock room count.</p><label>Send to</label><p><b>' + esc(dr.to) + '</b></p>' : '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma)</p><label>Send to</label><div class="seg" id="to">' + ['LP', 'Bacoor', 'Dasma'].map(function (b) { return '<button type="button" class="' + bc(b) + '" aria-pressed="' + (dr.to === b) + '" data-to="' + b + '">' + b + '</button>'; }).join('') + '</div>') +
-      (dr.to ? '<p><button class="btn p sm" id="fill" type="button">Predict DR for ' + esc(dr.to) + '</button></p><p class="mut">Prediction = average daily use × ' + (D.cover || 2) + ' days + par − current stock. Items never counted at ' + esc(dr.to) + ' are skipped.</p>' : '') +
+    var h = (dr.editNo ? '<p><button class="btn sm" id="ebk" type="button">‹ Cancel edit</button></p><h1>Edit ' + esc(dr.editNo) + '</h1><p class="mut">Change amounts, add or remove items. Saving updates the stock room count.</p><label>Send to</label><p><b>' + esc(dr.to) + '</b></p>' :
+      dr.parent ? '<h1>Follow-up for ' + esc(dr.parent) + '</h1><p class="mut">Only the items still owed are listed. It goes out as part 2 of the same DR.</p><label>Send to</label><p><b class="brt' + bc(dr.to) + '">' + esc(dr.to) + '</b></p>' : '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma)</p><label>Send to</label><div class="seg" id="to">' + ['LP', 'Bacoor', 'Dasma'].map(function (b) { return '<button type="button" class="' + bc(b) + '" aria-pressed="' + (dr.to === b) + '" data-to="' + b + '">' + b + '</button>'; }).join('') + '</div>') +
+      (dr.to && !dr.parent ? '<p><button class="btn p sm" id="fill" type="button">Predict DR for ' + esc(dr.to) + '</button></p><p class="mut">Prediction = average daily use × ' + (D.cover || 2) + ' days + par − current stock. Items never counted at ' + esc(dr.to) + ' are skipped.</p>' : '') +
       '<div class="card"><label for="pk">Add item</label><div class="pick"><input id="pk" placeholder="Type to search, e.g. cab"></div>' +
       '<div id="lines">' + dr.lines.map(function (l, i) { var it = item(l.item) || { uom: '' }; return '<div class="ln"><div><b>' + esc(l.item) + '</b><br><small class="mut">stock room: ' + esc(stockOf('Stock Room', l.item) === null ? '—' : fq(stockOf('Stock Room', l.item), it.uom)) + (dr.to && stockOf(dr.to, l.item) !== null ? ' · ' + esc(dr.to) + ' has ' + esc(fq(stockOf(dr.to, l.item), it.uom)) : '') + (dr.to && predict(dr.to, l.item) ? ' · <b style="color:var(--gold2)">suggested ' + esc(fq(predict(dr.to, l.item), it.uom)) + '</b>' : '') + '</small></div><label class="sr" for="lq' + i + '">Quantity of ' + esc(l.item) + '</label><input id="lq' + i + '" type="number" inputmode="decimal" step="any" min="0" data-i="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-del="' + i + '" aria-label="Remove ' + esc(l.item) + '">×</button></div>'; }).join('') + '</div>' +
       (dr.lines.length ? '' : '<p class="mut">No items yet.</p>') + '</div><label for="nt">Note (optional)</label><input id="nt" value="' + esc(dr.note) + '" placeholder="e.g. via Lalamove, rider name">' +
-      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">' + (dr.editNo ? 'Save changes' : 'Send DR') + '</button>';
+      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">' + (dr.editNo ? 'Save changes' : dr.parent ? 'Send follow-up' : 'Send DR') + '</button>';
     shell(h);
     $$('[data-to]').forEach(function (b) { b.onclick = function () { dr.to = b.dataset.to; vNewDr(); }; });
     picker($('#pk'), function (it) { if (!it) return; if (dr.lines.some(function (l) { return l.item === it.item; })) { toast(it.item + ' is already listed.', 'warn'); return; } dr.lines.push({ item: it.item, qty: '' }); vNewDr(); setTimeout(function () { var q = $('#lq' + (dr.lines.length - 1)); q && q.focus(); }, 50); });
@@ -516,10 +551,11 @@
         }, function (x) { unbusy(sb); e.textContent = x.message; e.hidden = false; }); });
         return;
       }
-      var f = { to: dr.to, lines: lines, note: dr.note, clientId: cid() };
+      var f = { to: dr.to, lines: lines, note: dr.note, clientId: cid(), parent: dr.parent || '' };
+      signSheet({ title: 'Sign to send ' + (dr.parent ? 'follow-up for ' + dr.parent : 'DR to ' + dr.to), loc: 'Stock Room', ok: 'Sign & send' }).then(function (sg) { if (!sg) return; f.sign = sg;
       DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date().toISOString().slice(0, 19), from: 'Stock Room', to: dr.to, status: 'Pending', createdBy: S.name, note: dr.note, lines: lines.map(function (l) { return { item: l.item, uom: (item(l.item) || {}).uom, sent: l.qty, received: null, diff: null }; }) });
       keep(LS.drs, DRS); lines.forEach(function (l) { var k = 'Stock Room|' + l.item; if (k in D.stock) D.stock[k] = n3(D.stock[k] - l.qty); }); keep(LS.d, D);
-      enqueue('invDrCreate', [f], 'DR to ' + dr.to); draftDR = null; toast('DR saved for ' + f.to + '.'); go('drs');
+      enqueue('invDrCreate', [f], (f.parent ? 'Follow-up ' + f.parent : 'DR to ' + dr.to)); draftDR = null; toast((f.parent ? 'Follow-up' : 'DR') + ' saved for ' + f.to + '.'); go('drs'); });
     };
   }
 
@@ -671,10 +707,135 @@
     }
   }
 
+  /* ---------- replenish request (all branch staff) ---------- */
+  function vAsk(loc) {
+    var locs = myLocs().filter(function (l) { return l !== 'Stock Room'; });
+    if (!locs.length) { shell('<h1>Request items</h1><p class="mut">Requests are sent by the branches.</p>'); return; }
+    loc = loc || load('dginv_askloc') || locs[0]; if (locs.indexOf(loc) < 0) loc = locs[0]; keep('dginv_askloc', loc);
+    var dft = askDraft[loc] = askDraft[loc] || {};
+    var mine = (INB.requests || []).filter(function (r) { return r.location === loc; }).slice(-15).reverse();
+    var h = '<h1>Request items</h1><p class="mut">Type what you have now (current count) and how much you need. The stock room adds it to the next DR for ' + esc(loc) + '.</p>' +
+      (locs.length > 1 ? '<div class="seg">' + locs.map(function (l) { return '<button type="button" class="' + bc(l) + '" aria-pressed="' + (l === loc) + '" data-al="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' : '<p><b class="brt' + bc(loc) + '">' + esc(loc) + '</b></p>') +
+      '<label for="as">Search</label><input id="as" placeholder="Type to filter items"><div id="al"></div><div id="ae" class="err" hidden role="alert"></div><button class="btn p full" id="asend" style="margin-top:14px">Send request</button>' +
+      (mine.length ? '<h2>My branch requests</h2><ul class="list">' + mine.map(function (r) { return '<li><div class="n"><b>' + esc(r.item) + ' · ' + esc(fq(r.request, r.uom)) + '</b><small>' + esc(fdt(r.time)) + ' · has ' + esc(fq(r.current, r.uom)) + ' · by ' + esc(r.by) + (r.drNo ? ' · ' + esc(r.drNo) : '') + '</small></div><span class="pill st-' + (r.status === 'Received' ? 'Complete' : r.status === 'In DR' ? 'Explained' : 'Pending') + '">' + esc(r.status) + '</span></li>'; }).join('') + '</ul>' : '');
+    shell(h);
+    function sug(it, cur) { var p = it.par[loc] || {}, top = p.full || p.par; if (!top) return ''; var q = top - cur; if (!(q > 0)) return ''; return it.uom === 'g' || it.uom === 'ml' ? Math.ceil(q / 10) * 10 : Math.ceil(q); }
+    function count() { var n = Object.keys(dft).filter(function (k) { return +dft[k].request > 0; }).length; $('#asend').textContent = n ? 'Send request (' + n + ')' : 'Send request'; }
+    function draw() {
+      var q = $('#as').value.trim().toLowerCase(), cat = '', out = '';
+      D.items.forEach(function (it, i) {
+        if (q && (it.item + ' ' + it.cat).toLowerCase().indexOf(q) < 0) return;
+        if (it.cat !== cat) { cat = it.cat; out += '<div class="cat">' + esc(cat) + '</div>'; }
+        var s = stockOf(loc, it.item), p = it.par[loc] || {}, v = dft[it.item] || {};
+        out += '<div class="ask"><div><b>' + esc(it.item) + '</b><br><small class="mut">system ' + esc(s === null ? '—' : fq(s, it.uom)) + (p.par ? ' · par ' + esc(fq(p.par, it.uom)) : '') + (p.full ? ' · full ' + esc(fq(p.full, it.uom)) : '') + '</small></div>' +
+          '<div><label for="ac' + i + '">Current</label><input id="ac' + i + '" type="number" inputmode="decimal" step="any" min="0" data-ac="' + esc(it.item) + '" value="' + esc(v.current !== undefined ? v.current : '') + '" placeholder="' + esc(it.uom) + '"></div>' +
+          '<div><label for="ar' + i + '">Request</label><input id="ar' + i + '" type="number" inputmode="decimal" step="any" min="0" data-ar="' + esc(it.item) + '" value="' + esc(v.request !== undefined ? v.request : '') + '" placeholder="' + esc(it.uom) + '"></div></div>';
+      });
+      $('#al').innerHTML = out || '<p class="mut">No items match.</p>';
+      $$('[data-ac]').forEach(function (i) { i.oninput = function () {
+        var k = i.dataset.ac, v = dft[k] = dft[k] || {}, it = item(k); v.current = i.value;
+        if (!v.typed) { var r = i.value === '' ? '' : sug(it, +i.value); v.request = r; var t = $('[data-ar="' + CSS.escape(k) + '"]'); if (t) t.value = r; }
+        if (i.value === '' && !v.typed) delete dft[k]; count();
+      }; });
+      $$('[data-ar]').forEach(function (i) { i.oninput = function () { var k = i.dataset.ar, v = dft[k] = dft[k] || {}; v.request = i.value; v.typed = i.value !== ''; count(); }; });
+      count();
+    }
+    $('#as').oninput = draw; draw();
+    $$('[data-al]').forEach(function (bt) { bt.onclick = function () { vAsk(bt.dataset.al); }; });
+    $('#asend').onclick = function () {
+      var e = $('#ae'); e.hidden = true;
+      var lines = Object.keys(dft).filter(function (k) { return +dft[k].request > 0; }).map(function (k) { return { item: k, current: dft[k].current, request: +dft[k].request }; });
+      if (!lines.length) { e.textContent = 'Type the current count and request for at least one item.'; e.hidden = false; return; }
+      var bad = lines.filter(function (l) { return l.current === undefined || l.current === '' || +l.current < 0; })[0];
+      if (bad) { e.textContent = 'Type the current count for ' + bad.item + '.'; e.hidden = false; return; }
+      signSheet({ title: 'Sign to send the request', sub: loc + ' · ' + lines.length + ' item(s)', loc: loc, ok: 'Sign & send' }).then(function (sg) {
+        if (!sg) return;
+        var f = { location: loc, lines: lines.map(function (l) { return { item: l.item, current: +l.current, request: l.request }; }), clientId: cid(), sign: sg };
+        lines.forEach(function (l) { var it = item(l.item) || {}; INB.requests.push({ id: '(sending)', time: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), location: loc, item: l.item, uom: it.uom, current: +l.current, request: l.request, by: sg.name, status: 'Requested' }); });
+        keep('dginv_inb', INB); enqueue('invReqSubmit', [f], 'Request ' + loc + ' (' + lines.length + ')'); askDraft[loc] = {}; toast('Request sent to the stock room.'); vAsk(loc);
+      });
+    };
+  }
+
+  /* ---------- incident report (IR) with photos ---------- */
+  function incPill(st) { return '<span class="pill st-' + (st === 'Approved' ? 'Complete' : st === 'Rejected' ? 'Mismatch' : 'Pending') + '">' + esc(st) + '</span>'; }
+  function vInc() {
+    var locs = myLocs(), types = INB.types || ['Spoilage', 'Wrong punch', 'Customer complaint', 'Staff fault'];
+    var dd = incDraft = incDraft || { location: load('dginv_incloc') || locs[0], type: '', staff: '', lines: [], photos: [], explain: '' };
+    if (locs.indexOf(dd.location) < 0) dd.location = locs[0];
+    var pend = D.me.mgr ? (INB.incidents || []).filter(function (r) { return r.status === 'Pending'; }) : [];
+    var mine = (INB.incidents || []).filter(function (r) { return r.status !== 'Pending' || !D.me.mgr; }).slice(0, 12);
+    var list = function (arr) { return '<ul class="list">' + arr.map(function (r) { return '<li class="brl' + bc(r.location) + '"><div class="n"><b>' + esc(r.type) + (r.staff ? ' · ' + esc(r.staff) : '') + '</b><small>' + esc(r.location) + ' · ' + esc(fdt(r.time)) + ' · by ' + esc(r.by) + '</small></div>' + incPill(r.status) + (/^IR-/.test(r.id) ? '<button class="btn sm" data-iv="' + esc(r.id) + '">Open</button>' : '') + '</li>'; }).join('') + '</ul>'; };
+    var names = ((D.names && D.names[dd.location]) || []);
+    var h = (pend.length ? '<h1>IR to approve</h1>' + list(pend) : '') +
+      '<h1>' + (pend.length ? 'New report' : 'Report (IR)') + '</h1><p class="mut">Spoilage, wrong punch, customer complaint or staff fault. A photo is required. Stock changes only after a manager approves.</p>' +
+      '<label>Location</label>' + (locs.length > 1 ? '<div class="seg">' + locs.map(function (l) { return '<button type="button" class="' + bc(l) + '" aria-pressed="' + (l === dd.location) + '" data-il="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' : '<p><b class="brt' + bc(dd.location) + '">' + esc(dd.location) + '</b></p>') +
+      '<label>Type</label><div class="seg">' + types.map(function (t) { return '<button type="button" aria-pressed="' + (t === dd.type) + '" data-it="' + esc(t) + '">' + esc(t) + '</button>'; }).join('') + '</div>' +
+      (dd.type === 'Staff fault' ? '<label for="ist">Staff</label><select id="ist"><option value="">Piliin ang pangalan…</option>' + names.map(function (n) { return '<option' + (n === dd.staff ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select>' : '') +
+      '<div class="card"><h2 style="margin-top:0">Items affected</h2><p class="mut">These are removed from ' + esc(dd.location) + ' stock once approved. Leave empty if no stock was used.</p>' +
+      dd.lines.map(function (l, i) { var it = item(l.item) || { uom: '' }; return '<div class="ln"><div><b>' + esc(l.item) + '</b><br><small class="mut">' + esc(it.uom) + '</small></div><label class="sr" for="iq' + i + '">Quantity of ' + esc(l.item) + '</label><input id="iq' + i + '" type="number" inputmode="decimal" step="any" min="0" data-iq="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-ix="' + i + '" aria-label="Remove ' + esc(l.item) + '">×</button></div>'; }).join('') +
+      '<label for="ipk">Add item</label><div class="pick"><input id="ipk" placeholder="Type to search, e.g. chashu"></div></div>' +
+      '<div class="card"><h2 style="margin-top:0">Photo (kailangan)</h2><div class="row"><label class="btn" for="icam" style="margin:0">📷 Take photo</label><label class="btn" for="iup" style="margin:0">🖼 Upload</label></div>' +
+      '<input id="icam" type="file" accept="image/*" capture="environment" class="sr"><input id="iup" type="file" accept="image/*" multiple class="sr">' +
+      '<div class="thumbs">' + dd.photos.map(function (ph, i) { return '<div><img src="' + ph + '" alt="Photo ' + (i + 1) + '"><button type="button" class="x" data-ipx="' + i + '" aria-label="Remove photo ' + (i + 1) + '">×</button></div>'; }).join('') + '</div><p class="mut">Up to 4 photos.</p></div>' +
+      '<label for="iex">Ipaliwanag (kailangan)</label><textarea id="iex" placeholder="Hal.: 2 orders ng katsudon, mali ang punch, pinalitan ng bago.">' + esc(dd.explain) + '</textarea>' +
+      '<div id="ie2" class="err" hidden role="alert"></div><button class="btn p full" id="isend" style="margin-top:14px">Sign &amp; send for approval</button>' +
+      (mine.length ? '<h2>' + (D.me.mgr ? 'Recent reports' : 'My reports') + '</h2>' + list(mine) : '');
+    shell(h);
+    $$('[data-iv]').forEach(function (bt) { bt.onclick = function () { go('incv', bt.dataset.iv); }; });
+    $$('[data-il]').forEach(function (bt) { bt.onclick = function () { dd.location = bt.dataset.il; keep('dginv_incloc', dd.location); vInc(); }; });
+    $$('[data-it]').forEach(function (bt) { bt.onclick = function () { dd.type = bt.dataset.it; vInc(); }; });
+    if ($('#ist')) $('#ist').onchange = function () { dd.staff = this.value; };
+    $$('[data-iq]').forEach(function (i) { i.oninput = function () { dd.lines[+i.dataset.iq].qty = i.value; }; });
+    $$('[data-ix]').forEach(function (x) { x.onclick = function () { dd.lines.splice(+x.dataset.ix, 1); vInc(); }; });
+    picker($('#ipk'), function (it) { if (!it) return; if (dd.lines.some(function (l) { return l.item === it.item; })) return; dd.lines.push({ item: it.item, qty: '' }); vInc(); setTimeout(function () { var q = $('#iq' + (dd.lines.length - 1)); q && q.focus(); }, 50); });
+    function addFiles(files) {
+      var fs = Array.prototype.slice.call(files || []).slice(0, 4 - dd.photos.length); if (!fs.length) { toast('Up to 4 photos only.', 'warn'); return; }
+      Promise.all(fs.map(function (f) { return shrink(f, 1280); })).then(function (arr) { dd.photos = dd.photos.concat(arr).slice(0, 4); vInc(); }, function () { toast('Could not open that photo.', 'err'); });
+    }
+    $('#icam').onchange = function () { addFiles(this.files); }; $('#iup').onchange = function () { addFiles(this.files); };
+    $$('[data-ipx]').forEach(function (x) { x.onclick = function () { dd.photos.splice(+x.dataset.ipx, 1); vInc(); }; });
+    $('#iex').oninput = function () { dd.explain = this.value; };
+    $('#isend').onclick = function () {
+      var e = $('#ie2'), err = ''; e.hidden = true;
+      if (!dd.type) err = 'Pick the type of report.'; else if (dd.type === 'Staff fault' && !dd.staff) err = 'Pick the staff name.';
+      else if (dd.lines.some(function (l) { return !(+l.qty > 0); })) err = 'Type the quantity for every item, or remove it.';
+      else if (!dd.photos.length) err = 'Kailangan ng litrato (photo) bilang patunay.'; else if (!dd.explain.trim()) err = 'Kailangang punan ang paliwanag.';
+      if (err) { e.textContent = err; e.hidden = false; return; }
+      signSheet({ title: 'Sign the IR', sub: dd.type + ' · ' + dd.location, loc: dd.location, ok: 'Sign & send' }).then(function (sg) {
+        if (!sg) return;
+        var f = { location: dd.location, type: dd.type, staff: dd.staff, lines: dd.lines.map(function (l) { return { item: l.item, qty: +l.qty }; }), explain: dd.explain.trim(), photos: dd.photos, clientId: cid(), sign: sg };
+        try { enqueue('invIncSubmit', [f], 'IR ' + dd.type + ' ' + dd.location); } catch (x) { e.textContent = x.message; e.hidden = false; return; }
+        INB.incidents.unshift({ id: '(sending)', time: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), location: f.location, type: f.type, staff: f.staff, lines: f.lines, explain: f.explain, photos: [], by: sg.name, status: 'Pending' });
+        keep('dginv_inb', INB); incDraft = null; toast('IR sent for approval.'); vInc();
+      });
+    };
+  }
+  function vIncV(id) {
+    var r = (INB.incidents || []).filter(function (x) { return x.id === id; })[0]; if (!r) return go('inc');
+    var can = D.me.mgr && r.status === 'Pending';
+    var h = '<h1>' + esc(r.id) + '</h1><p>' + incPill(r.status) + ' <b class="brt' + bc(r.location) + '">' + esc(r.location) + '</b></p>' +
+      '<p class="mut"><b style="color:#fff">' + esc(r.type) + (r.staff ? ' · ' + esc(r.staff) : '') + '</b><br>Reported by ' + esc(r.by) + ' · ' + esc(fdt(r.time)) + (r.decidedBy ? '<br>' + esc(r.status) + ' by ' + esc(r.decidedBy) + ' · ' + esc(fdt(r.decidedAt)) : '') + (r.note ? '<br>Note: ' + esc(r.note) : '') + '</p>' +
+      '<div class="card"><h2 style="margin-top:0">Paliwanag</h2><p>' + esc(r.explain) + '</p></div>' +
+      '<div class="card"><h2 style="margin-top:0">Items</h2>' + (r.lines.length ? '<ul class="list">' + r.lines.map(function (l) { return '<li><div class="n"><b>' + esc(l.item) + '</b><small>stock now ' + esc(stockOf(r.location, l.item) === null ? '—' : fq(stockOf(r.location, l.item), l.uom)) + '</small></div><span class="q low">−' + esc(fq(l.qty, l.uom)) + '</span></li>'; }).join('') + '</ul>' : '<p class="mut">No stock items.</p>') + '</div>' +
+      '<div class="card"><h2 style="margin-top:0">Photos</h2><div class="row">' + (r.photos || []).map(function (u, i) { return '<a class="btn sm" href="' + esc(u) + '" target="_blank" rel="noopener">Open photo ' + (i + 1) + '</a>'; }).join('') + '</div></div>' +
+      (can ? '<div id="ive" class="err" hidden role="alert"></div><button class="btn p full" id="iok">Approve' + (r.lines.length ? ' and update stock' : '') + '</button><button class="btn red full" id="ino" style="margin-top:10px">Reject</button><p class="mut">Needs internet.</p>' : '');
+    shell(h);
+    if (!can) return;
+    function decide(ok) {
+      var e = $('#ive'); e.hidden = true; if (!navigator.onLine) { e.textContent = 'Needs internet.'; e.hidden = false; return; }
+      var note = ''; if (!ok) { note = prompt('Why reject? (the employee will see this)') || ''; if (!note.trim()) return; }
+      var bt = ok ? $('#iok') : $('#ino');
+      signSheet({ title: 'Sign to ' + (ok ? 'approve ' : 'reject ') + r.id, loc: r.location, ok: ok ? 'Sign & approve' : 'Sign & reject' }).then(function (sg) { if (!sg) return; busy(bt, ok ? 'Approving…' : 'Rejecting…');
+        api('invIncDecide', r.id, ok, { note: note, sign: sg }).then(function () { toast(ok ? 'IR approved.' + (r.lines.length ? ' Stock updated.' : '') : 'IR rejected.'); refresh(true).then(function () { go('inc'); }); }, function (x) { unbusy(bt); e.textContent = x.message; e.hidden = false; }); });
+    }
+    $('#iok').onclick = function () { decide(true); }; $('#ino').onclick = function () { decide(false); };
+  }
+
   /* ---------- more ---------- */
   function vMore() {
     var cats = []; D.items.forEach(function (i) { if (cats.indexOf(i.cat) < 0) cats.push(i.cat); });
-    var h = '<h1>More</h1>';
+    var h = '<h1>More</h1><div class="card"><button class="btn full" data-go="calc">DR Calculator (menu → ingredients)</button></div>';
     if (D.me.addItem) h += '<div class="card"><h2 style="margin-top:0">Add item</h2><label for="an">Item name</label><input id="an" placeholder="e.g. Gochujang">' +
       '<label for="ac">Category</label><select id="ac"><option value="">Pick…</option>' + cats.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select>' +
       '<div class="row"><div><label for="au">Unit</label><select id="au"><option value="">Pick…</option>' + ['g', 'ml', 'pcs', 'pack', 'bottle', 'can', 'sachet', 'roll', 'ream', 'order', 'batch'].map(function (u) { return '<option>' + u + '</option>'; }).join('') + '</select></div>' +
@@ -684,7 +845,7 @@
     h += '<div class="card"><h2 style="margin-top:0">Waiting on this phone</h2>' + (Q.length ? '<ul class="list">' + Q.map(function (j) { return '<li><div class="n"><b>' + esc(j.label) + '</b><small>' + esc(new Date(j.at).toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })) + (j.err ? ' · <span class="low">Not accepted: ' + esc(j.err) + '</span>' : ' · waiting') + '</small></div>' + (j.err ? '<button class="btn sm red" data-qx="' + j.id + '">Remove</button>' : '') + '</li>'; }).join('') + '</ul>' : '<p class="mut">Nothing waiting. Everything is sent.</p>') +
       (Q.length ? '<button class="btn sm" id="qs">Send now</button>' : '') + '</div>' +
       '<div class="card"><button class="btn full" id="rf">Reload items and stock</button><p class="mut">Data from ' + esc(fdt(D.at)) + ' · app v' + VER + '</p><button class="btn red full" id="lo" style="margin-top:10px">Log out</button></div>';
-    shell(h);
+    shell(h); $$('[data-go]').forEach(function (b) { b.onclick = function () { go(b.dataset.go); }; });
     if ($('#ap')) $('#ap').oninput = $('#au').onchange = function () { $('#apx').textContent = 'Example: 1 pack = ' + ($('#ap').value || 500) + ' ' + ($('#au').value || 'g'); };
     if ($('#aadd')) $('#aadd').onclick = function () {
       var b = this, e = $('#ae'); e.hidden = true;
