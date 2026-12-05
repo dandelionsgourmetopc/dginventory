@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.6';
+  var VER = '1.7';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
   var DEEP = '', root = document.getElementById('app'), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] }, INB = load('dginv_inb') || { requests: [], follow: [], incidents: [], types: ['Spoilage', 'Wrong punch', 'Customer complaint', 'Staff fault'] }, askDraft = {}, incDraft = null;
@@ -361,18 +361,29 @@
   }
   function prHtml(d, online) {
     var signs = d.signs || [], lastSig = function (k) { return signs.filter(function (x) { return x.kind === k; }).slice(-1)[0]; };
-    var cats = {}, order = [];
-    d.lines.forEach(function (l) { var c = (item(l.item) || {}).cat || 'Other'; if (!cats[c]) { cats[c] = []; order.push(c); } cats[c].push(l); });
-    var n = 0, short = d.lines.filter(function (l) { return l.diff; }).length, tol = D.tol === undefined ? 20 : D.tol;
+    var fnum = function (x) { return Number(n3(x)).toLocaleString('en-PH', { maximumFractionDigits: 3 }); };
+    // Menu orders are saved in the note ("... · Menu: amakara thin broth ×10, katsudon ×4"): work out the core part of each item.
+    var note = String(d.note || ''), mm = /(?:^|\s·\s)Menu:\s*(.+)$/.exec(note), core = {}, menuTxt = '';
+    if (mm) { menuTxt = mm[1]; note = note.slice(0, mm.index).trim();
+      mm[1].split(/,\s*/).forEach(function (p) { var m = /^(.*)\s×(\d+)$/.exec(p.trim()), r = m && recipe(m[1]); if (r) menuLines(r, +m[2]).forEach(function (x) { if (x.ok) core[x.item] = n3((core[x.item] || 0) + x.qty); }); }); }
+    var fol = {}; (d.follow || []).forEach(function (f) { fol[f.item] = f; });
+    var cats = {}; d.lines.forEach(function (l) { var c = (item(l.item) || {}).cat || 'Other'; (cats[c] = cats[c] || []).push(l); });
+    var order = catOrder().filter(function (c) { return cats[c]; }); Object.keys(cats).forEach(function (c) { if (order.indexOf(c) < 0) order.push(c); });
+    var n = 0, short = d.lines.filter(function (l) { return l.diff; }).length, tol = D.tol === undefined ? 20 : D.tol, recd = !!d.receivedAt;
     var rows = order.map(function (c) {
-      return '<tr class="cat"><td colspan="6">' + esc(c) + '</td></tr>' + cats[c].map(function (l) {
-        n++; var rec = l.received !== null && l.received !== undefined;
+      return '<tr class="cat"><td colspan="8">' + esc(c) + ' · ' + cats[c].length + '</td></tr>' + cats[c].map(function (l) {
+        n++; var rec = l.received !== null && l.received !== undefined, f = fol[l.item];
         var rm = (l.reason ? esc(l.reason) : '') + (l.weighed !== null && l.weighed !== undefined ? (l.reason ? '; ' : '') + 'weighed ' + esc(fq(l.weighed, l.uom)) + ' (within ' + tol + ')' : '');
-        return '<tr><td>' + n + '</td><td>' + esc(l.item) + '</td><td class="n">' + esc(fq(l.sent, l.uom)) + '</td><td class="n">' + (rec ? esc(fq(l.received, l.uom)) : '') + '</td><td class="n ' + (!rec ? '' : l.diff ? 'short' : 'ok') + '">' + (!rec ? '' : l.diff ? (l.diff > 0 ? '+' : '−') + esc(fq(Math.abs(l.diff), l.uom)) : '0') + '</td><td>' + rm + '</td></tr>';
+        return '<tr><td>' + n + '</td><td>' + esc(l.item) + '</td><td>' + esc(l.uom || '') + '</td><td class="n cr">' + (core[l.item] ? esc(fnum(core[l.item])) : '—') + '</td><td class="n"><b>' + esc(fnum(l.sent)) + '</b></td>' +
+          '<td class="n">' + (rec ? esc(fnum(l.received)) : recd ? '' : '<span class="wb"></span>') + '</td><td class="n ' + (!rec ? '' : l.diff ? 'short' : 'ok') + '">' + (!rec ? '' : l.diff ? (l.diff > 0 ? '+' : '−') + esc(fnum(Math.abs(l.diff))) : '0') + '</td><td>' + rm + '</td></tr>' +
+          (f ? '<tr class="fol"><td></td><td colspan="7">↳ ' + esc(fq(f.qty, f.uom || l.uom)) + ' to follow' + (f.status && f.status !== 'Pending' ? ' · ' + esc(f.status) + (f.partDr ? ' (' + esc(f.partDr) + ')' : '') : ' (stock room short)') + '</td></tr>' : '');
       }).join('');
     }).join('');
-    function sigBox(label, s, name, when) {
-      return '<div class="sig"><small>' + label + '</small><div class="ln">' + (s && s.sig ? '<img src="' + esc(s.sig) + '" alt="Signature of ' + esc(s.name) + '">' : '') + '</div><b>' + esc(name || '') + '</b><span>' + esc(when ? fdt(when) : '') + '</span></div>';
+    // Items that were fully short (nothing sent) only exist as follow-ups.
+    var onlyFol = (d.follow || []).filter(function (f) { return !d.lines.some(function (l) { return l.item === f.item; }); });
+    if (onlyFol.length) rows += '<tr class="cat"><td colspan="8">To follow (none sent yet) · ' + onlyFol.length + '</td></tr>' + onlyFol.map(function (f) { return '<tr class="fol"><td></td><td colspan="7">' + esc(f.item) + ' · ' + esc(fq(f.qty, f.uom)) + ' to follow</td></tr>'; }).join('');
+    function sigBox(label, s, name, when, blank) {
+      return '<div class="sig"><small>' + label + '</small><div class="ln">' + (s && s.sig ? '<img src="' + esc(s.sig) + '" alt="Signature of ' + esc(s.name) + '">' : '') + '</div><b>' + esc(name || '') + '</b><span>' + (when ? esc(fdt(when)) : blank ? 'Name · time: ______________' : '') + '</span></div>';
     }
     var sSent = lastSig('DR_SENT'), sRecv = lastSig('DR_RECV'), sNote = lastSig('DR_NOTED'), sIr = lastSig('IR');
     var ir = d.lines.filter(function (l) { return l.diff && l.reason; });
@@ -382,12 +393,15 @@
       '<article class="prt" aria-label="Delivery receipt ' + esc(d.drNo) + '"><header><img src="logo.png" alt="Dandelions Gourmet logo"><div class="co"><b>Dandelions Gourmet</b><span>RYW Ramen · Stock Room (Dasma)</span></div>' +
       '<div class="doc"><h1>DELIVERY RECEIPT</h1><div class="no">' + esc(d.drNo) + '</div><div class="st st-' + esc(d.status) + '">' + esc(ST_TXT[d.status] || d.status) + '</div></div></header>' +
       '<section class="meta"><div><small>Route</small><b class="route">Stock Room → <span style="color:' + (BCOL[d.to] || '#111') + '">' + esc(d.to) + '</span></b></div><div><small>DR date</small><b>' + esc(fdt(d.date || d.createdAt)) + '</b><br><span>Sent ' + esc(fdt(d.createdAt)) + '</span></div>' +
-      '<div><small>Received</small><b>' + esc(d.receivedAt ? fdt(d.receivedAt) : '—') + '</b></div><div><small>Note</small><span>' + esc(d.note || '—') + '</span></div></section>' +
-      '<table><thead><tr><th style="width:7mm">#</th><th>Item</th><th class="n">Sent</th><th class="n">Received</th><th class="n">Diff</th><th>Remarks</th></tr></thead><tbody>' + rows + '</tbody>' +
-      '<tfoot><tr><td></td><td>' + d.lines.length + ' items' + (d.receivedAt ? ' · ' + short + ' not matching' : '') + '</td><td></td><td></td><td></td><td></td></tr></tfoot></table>' +
+      '<div><small>Received</small><b>' + esc(d.receivedAt ? fdt(d.receivedAt) : '—') + '</b></div><div><small>Note</small><span>' + esc(note || '—') + '</span></div></section>' +
+      (menuTxt ? '<p class="menu"><small>Core items (menu orders)</small> ' + esc(menuTxt) + '</p>' : '') +
+      '<table><colgroup><col style="width:7mm"><col><col style="width:12mm"><col style="width:17mm"><col style="width:19mm"><col style="width:21mm"><col style="width:16mm"><col style="width:30mm"></colgroup>' +
+      '<thead><tr><th>#</th><th>Item</th><th>Unit</th><th class="n">Core</th><th class="n">Sent</th><th class="n">Received</th><th class="n">Diff</th><th>Remarks</th></tr></thead><tbody>' + rows + '</tbody>' +
+      '<tfoot><tr><td></td><td colspan="7">' + d.lines.length + ' item' + (d.lines.length === 1 ? '' : 's') + ' sent' + ((d.follow || []).length ? ' · ' + d.follow.length + ' to follow' : '') + (recd ? ' · ' + short + ' not matching' : '') + '</td></tr></tfoot></table>' +
       (ir.length ? '<section class="ir"><h2>INCIDENT REPORT (IR)</h2>' + ir.map(function (l) { return '<p><b>' + esc(l.item) + ' ' + (l.diff > 0 ? '+' : '−') + esc(fq(Math.abs(l.diff), l.uom)) + ' · ' + esc(l.reason) + '.</b> <em>Ipaliwanag:</em> ' + esc(l.explain) + '</p>'; }).join('') +
         '<div class="irs">' + (sIr && sIr.sig ? '<img src="' + esc(sIr.sig) + '" alt="IR signature">' : '') + '<span>Filed by ' + esc(d.irBy || (sIr && sIr.name) || '') + (d.irAt ? ' · ' + esc(fdt(d.irAt)) : '') + '</span></div></section>' : '') +
-      '<section class="sigs">' + sigBox('Prepared &amp; released by', sSent, d.createdBy, d.createdAt) + sigBox('Received &amp; checked by', sRecv, d.receivedBy, d.receivedAt) + sigBox('Noted by (manager)', sNote, d.notedBy, d.notedAt) + '</section>' +
+      '<section class="sigs">' + sigBox('Prepared &amp; released by (stock room)', sSent, d.createdBy, d.createdAt) + sigBox('Delivered by (rider / driver)', null, '', '', true) +
+        sigBox('Received &amp; checked by (' + esc(d.to) + ')', sRecv, d.receivedBy, d.receivedAt, !d.receivedAt) + sigBox('Noted by (manager)', sNote, d.notedBy, d.notedAt, !d.notedAt) + '</section>' +
       '<footer><span>Dandelions Inventory app · printed ' + esc(fdt(now)) + ' by ' + esc(S.name) + '</span><span>' + esc(d.drNo) + '</span></footer></article>';
   }
 
