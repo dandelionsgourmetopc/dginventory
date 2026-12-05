@@ -234,8 +234,70 @@
   }
 
   /* ---------- new DR ---------- */
+  /* ---------- new DR: replenish all branches at once ---------- */
+  var BR = ['LP', 'Bacoor', 'Dasma'];
+  function suggestAll(dr) {
+    var add = 0;
+    BR.forEach(function (b) {
+      var L = dr.br[b].lines;
+      D.items.forEach(function (it) { var q = predict(b, it.item); if (q && !L.some(function (l) { return l.item === it.item; })) { L.push({ item: it.item, qty: q, auto: true }); add++; } });
+      L.sort(function (a, c) { var x = item(a.item) || {}, y = item(c.item) || {}; return String(x.cat || '').localeCompare(String(y.cat || '')) || a.item.localeCompare(c.item); });
+    });
+    return add;
+  }
+  function vNewAll(pre) {
+    if (pre || !draftDR || !draftDR.br) {
+      draftDR = { br: {}, note: '' }; BR.forEach(function (b) { draftDR.br[b] = { lines: [], open: true }; });
+      suggestAll(draftDR);
+      if (pre && pre.to && draftDR.br[pre.to]) pre.lines.forEach(function (l) { var L = draftDR.br[pre.to].lines, x = L.filter(function (y) { return y.item === l.item; })[0]; if (x) x.qty = l.qty; else L.push({ item: l.item, qty: l.qty }); });
+      if (pre && pre.note) draftDR.note = pre.note;
+    }
+    var dr = draftDR, need = {};
+    BR.forEach(function (b) { dr.br[b].lines.forEach(function (l) { need[l.item] = (need[l.item] || 0) + (+l.qty || 0); }); });
+    var short = Object.keys(need).filter(function (k) { var s = stockOf('Stock Room', k); return s !== null && need[k] > s; });
+    var total = BR.reduce(function (n, b) { return n + dr.br[b].lines.length; }, 0);
+    var h = '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma). Items each branch needs are listed already: suggested = average daily use × ' + (D.cover || 2) + ' days + par − what the branch has now. Check the amounts, remove what you won\'t send, and add any item.</p>' +
+      '<p><button class="btn sm" id="resug" type="button">↻ Re-check suggestions</button></p>' +
+      (short.length ? '<div class="err" role="alert"><b>Not enough in the stock room:</b><br>' + short.map(function (k) { var it = item(k) || {}; return esc(k) + ': need ' + esc(fq(need[k], it.uom)) + ', have ' + esc(fq(stockOf('Stock Room', k), it.uom)); }).join('<br>') + '</div>' : '') +
+      BR.map(function (b) {
+        var L = dr.br[b].lines;
+        return '<div class="card"><h2 style="margin-top:0">' + esc(b) + ' <small class="mut">· ' + L.length + ' item' + (L.length === 1 ? '' : 's') + '</small></h2>' +
+          (L.length ? L.map(function (l, i) { var it = item(l.item) || { uom: '' }, has = stockOf(b, l.item), sr = stockOf('Stock Room', l.item), sg = predict(b, l.item);
+            return '<div class="ln"><div><b>' + esc(l.item) + '</b><br><small class="mut">' + esc(b) + ' has ' + esc(has === null ? '—' : fq(has, it.uom)) + ' · stock room ' + esc(sr === null ? '—' : fq(sr, it.uom)) + (sg ? ' · <b style="color:var(--gold2)">suggested ' + esc(fq(sg, it.uom)) + '</b>' : '') + '</small></div><label class="sr" for="q_' + b + '_' + i + '">Quantity of ' + esc(l.item) + ' for ' + esc(b) + '</label><input id="q_' + b + '_' + i + '" type="number" inputmode="decimal" step="any" min="0" data-b="' + b + '" data-i="' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it.uom) + '"><button type="button" class="x" data-db="' + b + '" data-del="' + i + '" aria-label="Remove ' + esc(l.item) + ' from ' + esc(b) + '">×</button></div>'; }).join('')
+            : '<p class="mut">Nothing needed right now' + (D.usage && Object.keys(D.usage).some(function (k) { return k.indexOf(b + '|') === 0; }) ? '.' : ' (no daily counts yet at ' + esc(b) + ').') + '</p>') +
+          '<label for="pk_' + b + '" style="margin-top:10px">Add item for ' + esc(b) + '</label><div class="pick"><input id="pk_' + b + '" placeholder="Type to search, e.g. cab"></div></div>';
+      }).join('') +
+      '<label for="nt">Note (optional, goes on every DR)</label><input id="nt" value="' + esc(dr.note) + '" placeholder="e.g. via Lalamove, rider name">' +
+      '<div id="de" class="err" hidden role="alert"></div><button class="btn p full" id="send" style="margin-top:14px">Send ' + BR.filter(function (b) { return dr.br[b].lines.length; }).length + ' DR(s) · ' + total + ' item(s)</button>';
+    shell(h);
+    BR.forEach(function (b) {
+      picker($('#pk_' + b), function (it) { if (!it) return; var L = dr.br[b].lines; if (L.some(function (l) { return l.item === it.item; })) { toast(it.item + ' is already on the ' + b + ' list.', 'warn'); return; } L.push({ item: it.item, qty: predict(b, it.item) || '' }); vNewAll(); setTimeout(function () { var q = $('#q_' + b + '_' + (L.length - 1)); if (q) { q.focus(); q.scrollIntoView({ block: 'center' }); } }, 50); });
+    });
+    $$('[data-b]').forEach(function (i) { i.oninput = function () { dr.br[i.dataset.b].lines[+i.dataset.i].qty = i.value; }; });
+    $$('[data-db]').forEach(function (x) { x.onclick = function () { var y = window.scrollY; dr.br[x.dataset.db].lines.splice(+x.dataset.del, 1); vNewAll(); window.scrollTo(0, y); }; });
+    $('#nt').oninput = function () { dr.note = this.value; };
+    $('#resug').onclick = function () { var n = suggestAll(dr); toast(n ? n + ' more item(s) added.' : 'List is already up to date.', n ? 'ok' : 'warn'); vNewAll(); };
+    $('#send').onclick = function () {
+      var e = $('#de'); e.hidden = true;
+      var go1 = BR.filter(function (b) { return dr.br[b].lines.length; });
+      if (!go1.length) { e.textContent = 'Add at least one item.'; e.hidden = false; return; }
+      for (var k = 0; k < go1.length; k++) { var bad = dr.br[go1[k]].lines.filter(function (l) { return !(+l.qty > 0); })[0]; if (bad) { e.textContent = 'Type the quantity for ' + bad.item + ' (' + go1[k] + '), or remove it.'; e.hidden = false; return; } }
+      var nd = {}; go1.forEach(function (b) { dr.br[b].lines.forEach(function (l) { nd[l.item] = (nd[l.item] || 0) + (+l.qty || 0); }); });
+      short = Object.keys(nd).filter(function (k) { var s = stockOf('Stock Room', k); return s !== null && nd[k] > s; });
+      if (short.length && !confirm('The stock room may not have enough of: ' + short.join(', ') + '. Send anyway?')) return;
+      go1.forEach(function (b) {
+        var lines = dr.br[b].lines.map(function (l) { return { item: l.item, qty: +l.qty }; }), f = { to: b, lines: lines, note: dr.note, clientId: cid() };
+        DRS.unshift({ drNo: '(sending) ' + f.clientId.slice(-5), date: '', createdAt: new Date().toISOString().slice(0, 19), from: 'Stock Room', to: b, status: 'Pending', createdBy: S.name, note: dr.note, lines: lines.map(function (l) { return { item: l.item, uom: (item(l.item) || {}).uom, sent: l.qty, received: null, diff: null }; }) });
+        lines.forEach(function (l) { var kk = 'Stock Room|' + l.item; if (kk in D.stock) D.stock[kk] = n3(D.stock[kk] - l.qty); });
+        enqueue('invDrCreate', [f], 'DR to ' + b);
+      });
+      keep(LS.drs, DRS); keep(LS.d, D); draftDR = null; toast(go1.length + ' DR(s) saved: ' + go1.join(', ') + '.'); go('drs');
+    };
+  }
+
   function vNewDr(pre) {
     if (myLocs().indexOf('Stock Room') < 0) return go('home');
+    if (!(pre ? pre.editNo : draftDR && draftDR.editNo)) return vNewAll(pre);
     draftDR = pre || draftDR || { to: '', lines: [], note: '' };
     var dr = draftDR;
     var h = (dr.editNo ? '<p><button class="btn sm" id="ebk" type="button">‹ Cancel edit</button></p><h1>Edit ' + esc(dr.editNo) + '</h1><p class="mut">Change amounts, add or remove items. Saving updates the stock room count.</p><label>Send to</label><p><b>' + esc(dr.to) + '</b></p>' : '<h1>New DR</h1><p class="mut">From the Stock Room (Dasma)</p><label>Send to</label><div class="seg" id="to">' + ['LP', 'Bacoor', 'Dasma'].map(function (b) { return '<button type="button" aria-pressed="' + (dr.to === b) + '" data-to="' + b + '">' + b + '</button>'; }).join('') + '</div>') +
