@@ -155,7 +155,7 @@
   /* ---------- navigation with Back ---------- */
   var HIST = [], curArg;
   function go(v, arg, noPush) {
-    if (!noPush && (v !== view || arg !== curArg)) { HIST.push({ v: view, a: curArg }); if (HIST.length > 30) HIST.shift(); try { history.pushState({ dg: HIST.length }, ''); } catch (e) {} }
+    if (!noPush && (v !== view || arg !== curArg)) { if (!HIST.length) rootArm(); HIST.push({ v: view, a: curArg }); if (HIST.length > 30) HIST.shift(); try { history.pushState({ dg: HIST.length }, ''); } catch (e) {} }
     view = v; curArg = arg; render(arg); window.scrollTo(0, 0);
   }
   function back(fromBrowser) {
@@ -163,7 +163,20 @@
     if (HIST.length) { history.back(); return; }
     view = 'home'; curArg = undefined; render(); window.scrollTo(0, 0);
   }
-  window.addEventListener('popstate', function () { if (S) { var p = HIST.pop() || { v: 'home' }; if (view === 'newdr' && draftDR && draftDR.editNo) draftDR = null; view = p.v; curArg = p.a; render(p.a); window.scrollTo(0, 0); } });
+  /* Dec 5, 2026 (Jomu): phone Back button never closes the app by surprise.
+   * Back closes an open window first, then goes to the previous screen, then Home;
+   * on Home it shows "Press Back again to close the app". A root entry sits under the screen history. */
+  var ROOTARM = false;
+  function rootArm() { if (ROOTARM) return; try { history.pushState({ dgRoot: 1 }, ''); ROOTARM = true; } catch (e) {} }
+  window.addEventListener('popstate', function () {
+    var sh = document.querySelector('.sheet');
+    if (sh) { var x = sh.querySelector('#shCancel,#rvB,[data-close],.x'); if (x) x.click(); else { sh.remove(); document.body.style.overflow = ''; } try { history.pushState(HIST.length ? { dg: HIST.length } : { dgRoot: 1 }, ''); } catch (e) {} if (!HIST.length) ROOTARM = true; return; }
+    if (S && HIST.length) { var p = HIST.pop(); if (view === 'newdr' && draftDR && draftDR.editNo) draftDR = null; view = p.v; curArg = p.a; render(p.a); window.scrollTo(0, 0); return; }
+    ROOTARM = false;
+    if (S && view !== 'home') { if (view === 'newdr' && draftDR && draftDR.editNo) draftDR = null; view = 'home'; curArg = undefined; render(); window.scrollTo(0, 0); rootArm(); return; }
+    toast('Press Back again to close the app');
+  });
+  setTimeout(rootArm, 300);
   function render(arg) {
     if (!S) { if (DEVBLK) return; return vLogin(); }
     if (!D) { root.innerHTML = SPL ? SPL.replace(/(<span class="m">)[^<]*/, '$1Loading items…') : '<main class="wrap"><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
