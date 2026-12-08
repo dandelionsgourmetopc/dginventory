@@ -169,3 +169,8 @@ ul.hist li{align-items:flex-start}.hq{display:flex;flex-direction:column;align-i
 .bk{display:flex;gap:10px;align-items:flex-start;margin:0;cursor:pointer}.bk input{width:28px;min-height:28px;flex:0 0 28px;margin-top:2px}.bk span b{display:block}.bk small{color:var(--mut);font-size:14px}
 .prt .hint{font-size:9pt;color:var(--pm);margin:3mm 0}
 @media print{body>div[role=status]{display:none!important}}
+.prt.stk td.rep b{color:#1e6b34}.prt.stk .spl{display:inline-block;margin-left:1mm;padding:0 1.5mm;border:1px solid #8a5a00;border-radius:1mm;color:#8a5a00;font-size:7.5pt;font-weight:700;text-transform:uppercase}
+/* count fix (Dec 8, 2026) */
+.fxk{border:1px solid var(--line);border-radius:var(--r);padding:8px 12px;margin:10px 0}.fxk legend{color:var(--mut);padding:0 6px}
+.fxk label{display:flex;gap:10px;align-items:flex-start;margin:8px 0;cursor:pointer}.fxk input{width:24px;min-height:24px;flex:0 0 24px;margin-top:3px}.fxk span b{display:block}.fxk small{color:var(--mut);font-size:14px}
+.prt.stk td.stt{white-space:nowrap;font-size:9pt}.prt.stk thead th{white-space:nowrap}

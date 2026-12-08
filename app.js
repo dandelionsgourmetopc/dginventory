@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.8';
+  var VER = '1.9';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs', az: 'dginv_az' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
   var DEEP = '', root = document.getElementById('app'), SPL = (function () { var x = document.querySelector('#app .dgs'); return x ? x.outerHTML : ''; })(), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] }, INB = load('dginv_inb') || { requests: [], follow: [], incidents: [], types: ['Spoilage', 'Wrong punch', 'Customer complaint', 'Staff fault'] }, askDraft = {}, incDraft = null;
@@ -741,9 +741,9 @@
 
   /* ---------- printable stock list + what to send (Dec 8, 2026, Jomu) ----------
    * A to Z running stock for one location, A4, print or "Save as PDF".
-   * For the Stock Room it also splits what is on hand to the kitchens LP 50%, Bacoor 30%, Dasma 20%:
-   * only kitchens below par get items, no kitchen gets more than it needs to be full,
-   * a kitchen's unused share goes to the others by the same split, and sends never pass what is on hand. */
+   * For the Stock Room it also works out what to send to kitchens below par. If the Stock Room has enough, every kitchen
+   * gets all it needs. Only when it is short (Dec 8, Jomu) is it shared LP 50%, Bacoor 30%, Dasma 20%: no kitchen gets more
+   * than it needs, a kitchen's unused share goes to the others by the same split, and sends never pass what is on hand. */
   var SPLIT = { LP: 50, Bacoor: 30, Dasma: 20 };
   function azItems() { return D.items.slice().sort(function (a, b) { return a.item.toLowerCase().localeCompare(b.item.toLowerCase()); }); }
   function needOf(b, it) {
@@ -772,7 +772,7 @@
       if (have === null || have < 1) { plan.buy.push({ it: it, need: tot, have: have }); return; }
       var g = splitStock(have, need), sent = 0;
       brs.forEach(function (b) { if (g[b] > 0) { plan.by[b].push({ it: it, qty: g[b], need: need[b] }); sent += g[b]; } });
-      plan.rows.push({ it: it, have: have, g: g, left: n3(have - sent), short: tot - sent });
+      plan.rows.push({ it: it, have: have, g: g, left: n3(have - sent), short: tot - sent, split: have < tot });
     });
     return plan;
   }
@@ -785,25 +785,26 @@
       if (s === null) { nNone++; return ''; }
       if (s < 0) { st = 'Below zero'; cls = 'neg'; nNeg++; } else if (hasPar && s < p.par) { st = 'Below par'; cls = 'low'; nLow++; } else { st = hasPar ? 'OK' : 'No par set'; if (hasPar) nOk++; }
       n++;
-      return '<tr class="' + cls + '"><td>' + n + '</td><td>' + esc(it.item) + '</td><td>' + esc(it.uom) + '</td><td class="n"><b>' + esc(fnum(s)) + '</b></td><td class="n">' + (hasPar ? esc(fnum(p.par)) : '—') + '</td><td class="n">' + (p.full ? esc(fnum(p.full)) : '—') + '</td><td class="stt">' + st + '</td></tr>';
+      var rep = p.full && s < p.full ? Math.ceil(n3(p.full - s)) : 0;
+      return '<tr class="' + cls + '"><td>' + n + '</td><td>' + esc(it.item) + '</td><td>' + esc(it.uom) + '</td><td class="n"><b>' + esc(fnum(s)) + '</b></td><td class="n">' + (hasPar ? esc(fnum(p.par)) : '—') + '</td><td class="n">' + (p.full ? esc(fnum(p.full)) : '—') + '</td><td class="n rep">' + (rep ? '<b>' + esc(fnum(rep)) + '</b>' : '–') + '</td><td class="stt">' + st + '</td></tr>';
     }).join('');
     var none = azItems().filter(function (it) { return stockOf(loc, it.item) === null; }).map(function (it) { return it.item; });
     var h = '<div class="prbar" role="toolbar" aria-label="Stock list actions"><button type="button" id="pbk">‹ Back</button><button type="button" id="pp">🖨 Print</button><button type="button" id="pd" class="o">⬇ Download PDF</button><span>PDF: pick “Save as PDF” in the print window · A4</span></div>' +
       '<article class="prt stk" aria-label="Running stock ' + esc(loc) + '"><header><img src="logo.png" alt="Dandelions Gourmet logo"><div class="co"><b>Dandelions Gourmet</b><span>RYW Ramen · ' + esc(loc) + (loc === 'Stock Room' ? ' (Dasma)' : ' kitchen') + '</span></div>' +
       '<div class="doc"><h1>RUNNING STOCK</h1><div class="no">A to Z</div></div></header>' +
       '<section class="meta"><div><small>Location</small><b>' + esc(loc) + '</b></div><div><small>Data as of</small><b>' + esc(fdt(D.at || now)) + '</b></div><div><small>OK · Below par</small><b>' + nOk + ' · ' + nLow + '</b></div><div><small>Below zero · No count</small><b>' + nNeg + ' · ' + nNone + '</b></div></section>' +
-      '<p class="hint">Running stock = last count + stock in − DRs out − used − waste. <b>Below zero</b> means a delivery or count was not recorded: check the shelf.</p>' +
-      '<table><colgroup><col style="width:8mm"><col><col style="width:13mm"><col style="width:24mm"><col style="width:20mm"><col style="width:20mm"><col style="width:24mm"></colgroup>' +
-      '<thead><tr><th>#</th><th>Item</th><th>Unit</th><th class="n">Running stock</th><th class="n">Par</th><th class="n">Full</th><th>Status</th></tr></thead><tbody>' + (rows || '<tr><td colspan="7">No counted items yet.</td></tr>') + '</tbody></table>' +
+      '<p class="hint">Running stock = last count + stock in − DRs out − used − waste. <b>Replenish</b> = how much to add to reach full stock. <b>Below zero</b> means a delivery or count was not recorded: check the shelf.</p>' +
+      '<table><colgroup><col style="width:8mm"><col><col style="width:11mm"><col style="width:19mm"><col style="width:15mm"><col style="width:16mm"><col style="width:21mm"><col style="width:21mm"></colgroup>' +
+      '<thead><tr><th>#</th><th>Item</th><th>Unit</th><th class="n">In stock</th><th class="n">Par</th><th class="n">Full</th><th class="n">Replenish</th><th>Status</th></tr></thead><tbody>' + (rows || '<tr><td colspan="8">No counted items yet.</td></tr>') + '</tbody></table>' +
       (none.length ? '<p class="hint"><b>No count yet (' + none.length + '):</b> ' + esc(none.join(', ')) + '.</p>' : '');
     if (loc === 'Stock Room') {
       var pl = sendPlan(), brs = Object.keys(SPLIT), cOrd = catOrder();
       var byCat = function (list) { var c = {}; list.forEach(function (x) { (c[x.it.cat] = c[x.it.cat] || []).push(x); }); return cOrd.filter(function (k) { return c[k]; }).map(function (k) { return { cat: k, list: c[k].sort(function (a, b) { return a.it.item.toLowerCase().localeCompare(b.it.item.toLowerCase()); }) }; }); };
-      h += '<section class="send"><h2>WHAT TO SEND · LP 50% · Bacoor 30% · Dasma 20%</h2>' +
-        '<p class="hint">Only items below par in a kitchen and on hand in the Stock Room. No kitchen gets more than it needs to be full; a kitchen\'s unused share goes to the others. Sends never add up to more than the Stock Room has.</p>' +
+      h += '<section class="send"><h2>WHAT TO SEND TO THE KITCHENS</h2>' +
+        '<p class="hint">Items below par in a kitchen and on hand in the Stock Room. <b>Enough in stock:</b> each kitchen gets all it needs to be full. <b>Not enough</b> (marked <b>split</b>): shared LP 50% · Bacoor 30% · Dasma 20%, no kitchen gets more than it needs, and sends never add up to more than the Stock Room has.</p>' +
         (pl.rows.length ? '<table><colgroup><col><col style="width:11mm"><col style="width:18mm"><col style="width:15mm"><col style="width:16mm"><col style="width:15mm"><col style="width:15mm"><col style="width:17mm"></colgroup><thead><tr><th>Item</th><th>Unit</th><th class="n">In stock</th><th class="n">LP</th><th class="n">Bacoor</th><th class="n">Dasma</th><th class="n">Left</th><th class="n">Short</th></tr></thead><tbody>' +
           pl.rows.sort(function (a, b) { return a.it.item.toLowerCase().localeCompare(b.it.item.toLowerCase()); }).map(function (r) {
-            return '<tr><td>' + esc(r.it.item) + '</td><td>' + esc(r.it.uom) + '</td><td class="n">' + esc(fnum(r.have)) + '</td>' + brs.map(function (b) { return '<td class="n"><b>' + esc(fnum(r.g[b] || 0)) + '</b></td>'; }).join('') + '<td class="n">' + esc(fnum(r.left)) + '</td><td class="n' + (r.short > 0 ? ' shrt' : '') + '">' + (r.short > 0 ? esc(fnum(r.short)) : '–') + '</td></tr>';
+            return '<tr><td>' + esc(r.it.item) + (r.split ? ' <small class="spl">split</small>' : '') + '</td><td>' + esc(r.it.uom) + '</td><td class="n">' + esc(fnum(r.have)) + '</td>' + brs.map(function (b) { return '<td class="n"><b>' + esc(fnum(r.g[b] || 0)) + '</b></td>'; }).join('') + '<td class="n">' + esc(fnum(r.left)) + '</td><td class="n' + (r.short > 0 ? ' shrt' : '') + '">' + (r.short > 0 ? esc(fnum(r.short)) : '–') + '</td></tr>';
           }).join('') + '</tbody></table>' : '<p>Nothing to send: no kitchen is below par for items on hand.</p>') +
         brs.map(function (b) {
           var L = pl.by[b]; if (!L.length) return '';
@@ -854,9 +855,39 @@
     if (m.type === 'USED') return /^Count/i.test(r) ? 'Used (by count)' : 'Used';
     return m.type;
   }
+  /* Dec 8, 2026 (Jomu): managers fix a beginning or actual count. Beginning replaces the starting number;
+   * actual sets the stock now and records the difference. The old number is kept in CountFixes. */
+  function fixCount(loc, it) {
+    var w = document.createElement('div'); w.className = 'sheet'; w.setAttribute('role', 'dialog'); w.setAttribute('aria-modal', 'true'); w.setAttribute('aria-labelledby', 'fxT');
+    var now = stockOf(loc, it.item);
+    w.innerHTML = '<div class="sheetIn"><h2 id="fxT" style="margin-top:0">Fix count · ' + esc(it.item) + '</h2><p class="mut">' + esc(loc) + ' · stock now ' + esc(now === null ? '—' : fq(now, it.uom)) + '</p>' +
+      '<fieldset class="fxk"><legend>Which count?</legend><label><input type="radio" name="fxk" value="begin"> <span><b>Beginning count</b><small>Replaces the starting number, as if it was counted right from the start.</small></span></label>' +
+      '<label><input type="radio" name="fxk" value="actual" checked> <span><b>Actual count (today)</b><small>Sets the stock now to this number and records the difference.</small></span></label></fieldset>' +
+      '<label for="fxq">Correct count (' + esc(it.uom) + ')</label><input id="fxq" type="number" inputmode="decimal" min="0" step="any">' +
+      '<label for="fxr">Reason</label><input id="fxr" placeholder="e.g. recounted the shelf, 4 DRs were doubled">' +
+      '<div id="fxe" class="err" hidden role="alert"></div><div class="row" style="margin-top:12px"><button class="btn" id="fxB" type="button">Cancel</button><button class="btn p" id="fxG" type="button">Next: sign</button></div><p class="mut">Needs internet. The old number is kept.</p></div>';
+    document.body.appendChild(w); document.body.style.overflow = 'hidden';
+    function close() { w.remove(); document.body.style.overflow = ''; }
+    $('#fxB', w).onclick = close; w.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); }); setTimeout(function () { $('#fxq', w).focus(); }, 30);
+    $('#fxG', w).onclick = function () {
+      var e = $('#fxe', w), kind = ($('input[name=fxk]:checked', w) || {}).value, q = $('#fxq', w).value, r = $('#fxr', w).value.trim(); e.hidden = true;
+      if (q === '' || !(+q >= 0)) { e.textContent = 'Type the correct count (0 or more).'; e.hidden = false; return; }
+      if (r.length < 3) { e.textContent = 'Type the reason for the fix.'; e.hidden = false; return; }
+      if (!navigator.onLine) { e.textContent = 'Fixing a count needs internet.'; e.hidden = false; return; }
+      close();
+      signSheet({ title: 'Sign to fix ' + (kind === 'begin' ? 'beginning' : 'actual') + ' count', sub: loc + ' · ' + it.item + ' → ' + fq(+q, it.uom), loc: loc, ok: 'Sign & fix' }).then(function (sg) { if (!sg) return;
+        api('invCountFix', { location: loc, item: it.item, kind: kind, qty: +q, reason: r, sign: sg }).then(function (res) {
+          D.stock[loc + '|' + it.item] = res.stock; keep(LS.d, D); toast('Fixed: ' + fq(res.oldQty === '' ? 0 : res.oldQty, it.uom) + ' → ' + fq(res.newQty, it.uom) + '. Stock now ' + fq(res.stock, it.uom) + '.');
+          vHist({ loc: loc, item: it.item }); refresh(true);
+        }, function (x) { toast(/only available in the back office/i.test(x.message) ? 'The server is not updated yet for count fixes.' : x.message, 'err'); });
+      });
+    };
+  }
   function vHist(a) {
     a = a || {}; var it = item(a.item) || { item: a.item, uom: '' }, loc = a.loc || 'Stock Room';
-    shell('<h1>' + esc(it.item) + '</h1><p class="mut">' + esc(loc) + ' · every stock in, DR, count and production, newest first</p><div id="hs"><p><span class="spin"></span> Loading history…</p></div>');
+    shell('<h1>' + esc(it.item) + '</h1><p class="mut">' + esc(loc) + ' · every stock in, DR, count and production, newest first</p>' +
+      (D.me.mgr ? '<p><button class="btn sm" id="hfix" type="button">✏️ Fix count (managers)</button></p>' : '') + '<div id="hs"><p><span class="spin"></span> Loading history…</p></div>');
+    if ($('#hfix')) $('#hfix').onclick = function () { fixCount(loc, it); };
     if (!navigator.onLine) { $('#hs').innerHTML = '<div class="err">History needs internet.</div>'; return; }
     api('invHistory', loc, it.item).then(function (r) {
       var rows = Array.isArray(r) ? r : r.rows, bal = Array.isArray(r) ? stockOf(loc, it.item) : r.stock;
@@ -936,7 +967,7 @@
     var bd = buyDraft, cats = {}, ord = catOrder();
     bd.lines.forEach(function (l, i) { var it = item(l.item) || { cat: 'Other', uom: '' }; (cats[it.cat] = cats[it.cat] || []).push(i); });
     var nOn = bd.lines.filter(function (l) { return l.on && +l.qty > 0; }).length;
-    var h = '<h1>Buy list</h1><p class="mut">What the kitchens still need after the Stock Room splits its stock (LP 50% · Bacoor 30% · Dasma 20%). Untick what you won\'t buy, fix amounts, pick a store.</p>' +
+    var h = '<h1>Buy list</h1><p class="mut">What the kitchens still need after the Stock Room sends what it has (shared LP 50% · Bacoor 30% · Dasma 20% only when it is short). Untick what you won\'t buy, fix amounts, pick a store.</p>' +
       (bd.lines.length ? ord.concat(Object.keys(cats).filter(function (c) { return ord.indexOf(c) < 0; })).filter(function (c) { return cats[c]; }).map(function (c) {
         return '<div class="cat">' + esc(c) + '</div>' + cats[c].map(function (i) { var l = bd.lines[i], it = item(l.item) || { uom: '' }, st = mem[l.item] || '';
           return '<div class="bl' + (l.on ? '' : ' off') + '"><label class="bk"><input type="checkbox" data-bo="' + i + '"' + (l.on ? ' checked' : '') + '><span><b>' + esc(l.item) + '</b><small>' + esc(l.why) + '</small></span></label>' +
