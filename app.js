@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
-  var VER = '1.7';
+  var VER = '1.8';
   var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs', az: 'dginv_az' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
   var DEEP = '', root = document.getElementById('app'), SPL = (function () { var x = document.querySelector('#app .dgs'); return x ? x.outerHTML : ''; })(), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] }, INB = load('dginv_inb') || { requests: [], follow: [], incidents: [], types: ['Spoilage', 'Wrong punch', 'Customer complaint', 'Staff fault'] }, askDraft = {}, incDraft = null;
@@ -18,7 +18,7 @@
   function fdt(s) { if (!s) return ''; var d = new Date(String(s).length > 10 ? s + '+08:00' : s + 'T12:00:00+08:00'); return d.toLocaleString('en-PH', { month: 'short', day: 'numeric', hour: String(s).length > 10 ? 'numeric' : undefined, minute: String(s).length > 10 ? '2-digit' : undefined }); }
   function cid() { return 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
   function per(it) { var m = /1\s*(pack|pc|bote|bottle|lata|sachet|batch|order|stick|slice|x)[^=]*=\s*([\d.,]+)/i.exec(it && it.how || ''); return m ? +m[2].replace(/,/g, '') : 0; }
-  function toast(m, cls) { var t = document.createElement('div'); t.className = cls || 'ok'; t.setAttribute('role', 'status'); t.style.cssText = 'position:fixed;left:12px;right:12px;bottom:78px;z-index:20'; t.textContent = m; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 3500); }
+  function toast(m, cls) { var t = document.createElement('div'); t.className = cls || 'ok'; t.setAttribute('role', 'status'); t.style.cssText = 'position:fixed;left:12px;right:12px;bottom:118px;z-index:20'; t.textContent = m; document.body.appendChild(t); setTimeout(function () { t.remove(); }, 3500); }
   function busy(b, txt) { if (!b) return; b.disabled = true; b.dataset.t = b.innerHTML; b.innerHTML = '<span class="spin" aria-hidden="true"></span> ' + (txt || 'Saving…'); }
   function unbusy(b) { if (b && b.dataset.t) { b.disabled = false; b.innerHTML = b.dataset.t; } }
   function item(name) { name = String(name || '').toLowerCase(); return (D && D.items || []).filter(function (x) { return x.item.toLowerCase() === name; })[0]; }
@@ -147,7 +147,7 @@
   function shell(body) {
     root.innerHTML = '<header class="top">' + (view !== 'home' ? '<button class="bkb" id="hbk" type="button" aria-label="Back">‹ Back</button>' : '') + '<img src="logo.png" alt="Dandelions Gourmet"><div class="t"><b>Inventory</b><span>' + esc(S ? S.name : '') + (D && D.at ? ' · data ' + esc(fdt(D.at)) : '') + '</span></div></header>' +
       '<div id="net" class="net" hidden role="status"></div><main class="wrap" id="main">' + body + '</main>' +
-      '<nav class="tabs" aria-label="Main">' + tabs().map(function (t) { return '<button data-v="' + t[0] + '"' + (t[0] === view ? ' aria-current="page"' : '') + '>' + t[1] + '</button>'; }).join('') + '</nav>';
+      '<nav class="tabs" aria-label="Main" style="--n:' + (function (n) { return n > 5 ? Math.ceil(n / 2) : n; })(tabs().length) + '">' + tabs().map(function (t) { return '<button data-v="' + t[0] + '"' + (t[0] === view ? ' aria-current="page"' : '') + '>' + t[1] + '</button>'; }).join('') + '</nav>';
     $$('nav.tabs button').forEach(function (b) { b.onclick = function () { go(b.dataset.v); }; });
     if ($('#hbk')) $('#hbk').onclick = function () { back(); };
     netBar();
@@ -180,7 +180,7 @@
   function render(arg) {
     if (!S) { if (DEVBLK) return; return vLogin(); }
     if (!D) { root.innerHTML = SPL ? SPL.replace(/(<span class="m">)[^<]*/, '$1Loading items…') : '<main class="wrap"><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
-    ({ devices: vDevices, home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint, stockpr: vStockPr, ask: vAsk, inc: vInc, incv: vIncV }[view] || vHome)(arg);
+    ({ devices: vDevices, home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint, stockpr: vStockPr, hist: vHist, prod: vProd, buy: vBuy, ask: vAsk, inc: vInc, incv: vIncV }[view] || vHome)(arg);
   }
 
   /* ---------- login ---------- */
@@ -224,7 +224,8 @@
     if (D.me.stockIn && REQ.pending.length) h += '<h2>Stock In to approve</h2>' + reqItems(REQ.pending);
     if (pend.length) h += '<h2>To receive</h2>' + drItems(pend);
     if (mm.length) h += '<h2>Needs IR</h2>' + drItems(mm);
-    h += '<div class="row" style="margin-top:16px">' + (locs.indexOf('Stock Room') >= 0 ? '<button class="btn p" data-go="newdr">New DR</button>' : '') + '<button class="btn" data-go="count">Daily count</button><button class="btn" data-go="stock">Stock</button></div>';
+    h += '<div class="row" style="margin-top:16px">' + (locs.indexOf('Stock Room') >= 0 ? '<button class="btn p" data-go="newdr">New DR</button>' : '') + '<button class="btn" data-go="count">Daily count</button><button class="btn" data-go="stock">Stock</button></div>' +
+      (sr ? '<div class="row" style="margin-top:10px"><button class="btn" data-go="prod">🍳 Production</button><button class="btn" data-go="buy">🛒 Buy list / PO</button></div>' : '');
     shell(h); bindDrItems(); bindReqItems(); $$('[data-go]').forEach(function (b) { b.onclick = function () { go(b.dataset.go); }; });
   }
   function reqItems(list) {
@@ -481,7 +482,7 @@
   function catOrder() { var c = []; D.items.forEach(function (it) { if (c.indexOf(it.cat) < 0) c.push(it.cat); }); return c.filter(function (x) { return !SUPPLY[x]; }).concat(c.filter(function (x) { return SUPPLY[x]; })); }
   function saveDraft() { if (draftDR && draftDR.br) keep(NDKEY, draftDR); }
   function undoToast(msg, fn) {
-    var t = document.createElement('div'); t.className = 'warn'; t.setAttribute('role', 'status'); t.style.cssText = 'position:fixed;left:12px;right:12px;bottom:78px;z-index:20;display:flex;align-items:center;gap:10px';
+    var t = document.createElement('div'); t.className = 'warn'; t.setAttribute('role', 'status'); t.style.cssText = 'position:fixed;left:12px;right:12px;bottom:118px;z-index:20;display:flex;align-items:center;gap:10px';
     t.innerHTML = '<span style="flex:1">' + esc(msg) + '</span>'; var b = document.createElement('button'); b.className = 'btn sm'; b.type = 'button'; b.textContent = 'Undo'; t.appendChild(b); document.body.appendChild(t);
     var tm = setTimeout(function () { t.remove(); }, 5000); b.onclick = function () { clearTimeout(tm); t.remove(); fn(); };
   }
@@ -610,7 +611,7 @@
       function close() { w.remove(); document.body.style.overflow = ''; }
       $('#rvB', w).onclick = close; $('#rvB', w).focus();
       w.addEventListener('keydown', function (e) { if (e.key === 'Escape') close(); });
-      $('#rvG', w).onclick = function () { close(); sign(send, follow); };
+      $('#rvG', w).onclick = function () { close(); dupCheck({ to: b, types: ['DR OUT'] }, send).then(function (ok) { if (ok) sign(send, follow); }); };
     }
     function sign(send, follow) {
       var mn = Object.keys(br.menus).filter(function (k) { return +br.menus[k] > 0; }).map(function (k) { return k + ' ×' + br.menus[k]; }).join(', ');
@@ -726,9 +727,10 @@
         if (lo && !below) return;
         var hd = az ? it.item.charAt(0).toUpperCase().replace(/[^A-Z]/, '#') : it.cat;
         if (hd !== cat) { cat = hd; out += '<div class="cat">' + esc(cat) + '</div>'; }
-        out += '<ul class="list"><li><div class="n"><b>' + esc(it.item) + '</b><small>' + (p.par !== null && p.par !== undefined ? 'par ' + esc(fq(p.par, it.uom)) + ' · full ' + esc(fq(p.full, it.uom)) : 'no par set') + (below && p.full ? ' · to DR ' + esc(fq(p.full - s, it.uom)) : '') + '<br>' + esc(lastTxt(loc, it)) + '</small></div><span class="q ' + (below ? 'low' : s !== null ? 'good' : '') + '">' + (s === null ? '—' : (below ? '🔴 ' : '') + esc(fq(s, it.uom))) + '</span></li></ul>';
+        out += '<ul class="list"><li><div class="n"><button type="button" class="hl" data-h="' + esc(it.item) + '" aria-label="History of ' + esc(it.item) + '"><b>' + esc(it.item) + '</b> <span aria-hidden="true">›</span></button><small>' + (p.par !== null && p.par !== undefined ? 'par ' + esc(fq(p.par, it.uom)) + ' · full ' + esc(fq(p.full, it.uom)) : 'no par set') + (below && p.full ? ' · to DR ' + esc(fq(p.full - s, it.uom)) : '') + '<br>' + esc(lastTxt(loc, it)) + '</small></div><span class="q ' + (below ? 'low' : s !== null ? 'good' : '') + '">' + (s === null ? '—' : (below ? '🔴 ' : '') + esc(fq(s, it.uom))) + '</span></li></ul>';
       });
       $('#sl').innerHTML = out || '<p class="mut">Nothing to show.</p>';
+      $$('[data-h]', $('#sl')).forEach(function (b) { b.onclick = function () { go('hist', { loc: loc, item: b.dataset.h }); }; });
     }
     $('#ss').oninput = draw; $('#lo').onchange = draw; draw();
     $$('[data-l]').forEach(function (b) { b.onclick = function () { keep(LS.loc, b.dataset.l); vStock(b.dataset.l); }; });
@@ -817,6 +819,176 @@
     $('#pbk').onclick = function () { back(); }; $('#pp').onclick = $('#pd').onclick = function () { window.print(); }; window.scrollTo(0, 0);
   }
 
+  /* ---------- duplicate warning (Dec 8, 2026, Jomu): ask before saving the same item and amount again ----------
+   * Checks DRs on this phone (works offline) and, when online, the server's records from the last 3 days. */
+  function dupCheck(o, lines) {
+    var key = function (i, q) { return String(i).toLowerCase() + '|' + n3(q); }, want = {}, hits = [], seen = {};
+    lines.forEach(function (l) { want[key(l.item, l.qty)] = 1; });
+    var since = new Date(Date.now() + 8 * 3600e3 - 3 * 864e5).toISOString().slice(0, 10);
+    var add = function (h) { var k = h.ref + '|' + key(h.item, h.qty); if (!seen[k]) { seen[k] = 1; hits.push(h); } };
+    if (o.to) DRS.forEach(function (d) {
+      if (d.to !== o.to || d.status === 'Cancelled' || String(d.date || d.createdAt).slice(0, 10) < since) return;
+      (d.lines || []).forEach(function (l) { if (want[key(l.item, l.sent)]) add({ item: l.item, qty: l.sent, ref: d.drNo, date: String(d.date || d.createdAt).slice(0, 10) }); });
+    });
+    var ask = function () {
+      if (!hits.length) return true;
+      return confirm('Already entered in the last 3 days:\n\n' + hits.slice(0, 12).map(function (h) { var it = item(h.item) || { uom: '' }; return '• ' + h.item + ' ' + fq(h.qty, it.uom) + ' · ' + h.ref + (h.date ? ' · ' + fdt(h.date) : ''); }).join('\n') +
+        (hits.length > 12 ? '\n…and ' + (hits.length - 12) + ' more' : '') + '\n\nIs this a NEW delivery? OK = add again. Cancel = go back.');
+    };
+    if (!navigator.onLine) return Promise.resolve(ask());
+    return api('invDupCheck', { location: o.location || 'Stock Room', types: o.types, to: o.to || '', lines: lines }).then(function (r) { (r || []).forEach(add); return ask(); }, function () { return ask(); });
+  }
+
+  /* ---------- item history (Dec 8, 2026, Jomu): every movement with the running balance ---------- */
+  var HSIGN = { 'BEGIN': 1, 'STOCK IN': 1, 'DR IN': 1, 'RETURN': 1, 'DR OUT': -1, 'USED': -1, 'WASTE': -1 };
+  function histLabel(m) {
+    var n = String(m.note || ''), r = String(m.ref || '');
+    if (m.type === 'DR OUT') return 'DR ' + (n.replace(/^To\s+/i, 'to ') || 'out');
+    if (m.type === 'DR IN') return 'DR received';
+    if (m.type === 'RETURN') return 'Returned' + (n ? ' (' + n + ')' : '');
+    if (m.type === 'BEGIN') return 'Starting count';
+    if (m.type === 'WASTE') return 'Waste';
+    if (/^Production - made/i.test(n)) return 'Production: made';
+    if (/^Production - raw/i.test(n)) return 'Production: used';
+    if (m.type === 'STOCK IN') return 'Stock in' + (n ? ' · ' + n : '');
+    if (m.type === 'USED') return /^Count/i.test(r) ? 'Used (by count)' : 'Used';
+    return m.type;
+  }
+  function vHist(a) {
+    a = a || {}; var it = item(a.item) || { item: a.item, uom: '' }, loc = a.loc || 'Stock Room';
+    shell('<h1>' + esc(it.item) + '</h1><p class="mut">' + esc(loc) + ' · every stock in, DR, count and production, newest first</p><div id="hs"><p><span class="spin"></span> Loading history…</p></div>');
+    if (!navigator.onLine) { $('#hs').innerHTML = '<div class="err">History needs internet.</div>'; return; }
+    api('invHistory', loc, it.item).then(function (r) {
+      var rows = Array.isArray(r) ? r : r.rows, bal = Array.isArray(r) ? stockOf(loc, it.item) : r.stock;
+      rows = rows.slice().sort(function (x, y) { var a1 = String(x.date || x.time).slice(0, 10), b1 = String(y.date || y.time).slice(0, 10); return a1 < b1 ? 1 : a1 > b1 ? -1 : String(x.time) < String(y.time) ? 1 : String(x.time) > String(y.time) ? -1 : 0; }); // newest first by date
+      if (!rows.length) { $('#hs').innerHTML = '<p class="mut">No records yet for this item here.</p>'; return; }
+      var out = '<div class="kpi"><div><b>' + esc(fq(bal || 0, it.uom)) + '</b>Now</div><div><b>' + (r.total || rows.length) + '</b>Records</div></div>' +
+        (r.total > rows.length ? '<p class="mut">Showing the newest ' + rows.length + '.</p>' : '') + '<ul class="list hist">';
+      rows.forEach(function (m) {
+        var sg = HSIGN[m.type] || 0, q = n3(m.qty), after = n3(bal);
+        out += '<li><div class="n"><b>' + esc(histLabel(m)) + '</b><small>' + esc(m.date ? fdt(m.date) : fdt(String(m.time || '').slice(0, 19))) + (m.ref ? ' · ' + esc(m.ref) : '') + (m.by ? ' · ' + esc(m.by) : '') + '</small></div>' +
+          '<span class="hq"><b class="' + (sg > 0 ? 'good' : sg < 0 ? 'low' : '') + '">' + (sg > 0 ? '+' : sg < 0 ? '−' : '') + esc(fq(Math.abs(q), it.uom)) + '</b><small' + (after < 0 ? ' class="low"' : '') + '>= ' + esc(fq(after, it.uom)) + '</small></span></li>';
+        bal = n3(bal - sg * q);
+      });
+      $('#hs').innerHTML = out + '</ul><p class="mut">The small number is the stock right after each line. A minus means a delivery or count is missing.</p>';
+    }, function (e) { $('#hs').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+  }
+
+  /* ---------- production (Dec 8, 2026, Jomu): raw items used → yield made, in the stock room ----------
+   * Both sides are required and every line needs an amount, so a production can never be saved without numbers. */
+  var prodDraft = null;
+  function vProd() {
+    if (myLocs().indexOf('Stock Room') < 0) return go('home');
+    var pd = prodDraft = prodDraft || { used: [{ item: '', qty: '' }], made: [{ item: '', qty: '' }], note: '', date: new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10) };
+    function rows(k) {
+      return pd[k].map(function (l, i) { var it = item(l.item), st = it ? stockOf('Stock Room', it.item) : null;
+        return '<div class="ln"><div class="pick"><label class="sr" for="p' + k + i + '">Item</label><input id="p' + k + i + '" data-pi="' + k + '|' + i + '" value="' + esc(l.item) + '" placeholder="Type to search">' +
+          (it ? '<small class="mut">stock room now ' + esc(st === null ? '—' : fq(st, it.uom)) + '</small>' : '') + '</div>' +
+          '<label class="sr" for="q' + k + i + '">Amount</label><input id="q' + k + i + '" type="number" inputmode="decimal" step="any" min="0" data-pq="' + k + '|' + i + '" value="' + esc(l.qty) + '" placeholder="' + esc(it ? it.uom : 'amount') + '">' +
+          '<button type="button" class="x" data-px="' + k + '|' + i + '" aria-label="Remove line">×</button></div>'; }).join('');
+    }
+    shell('<h1>Production</h1><p class="mut">Stock Room (Dasma). Record what you cooked: the raw items used and what came out. Both are required.</p>' +
+      '<label for="pdt">Date made</label><input id="pdt" type="date" value="' + esc(pd.date) + '">' +
+      '<div class="card"><h2 style="margin-top:0">1. Raw items used</h2><p class="mut">Taken out of the stock room. Example: chasu fresh 17470 g</p>' + rows('used') + '<button type="button" class="btn sm" data-pa="used">+ Add raw item</button></div>' +
+      '<div class="card"><h2 style="margin-top:0">2. What was made (yield)</h2><p class="mut">Added to the stock room. Example: chasu (Boiled) 5500 g</p>' + rows('made') + '<button type="button" class="btn sm" data-pa="made">+ Add yield</button></div>' +
+      '<label for="pnt">Note (optional)</label><input id="pnt" value="' + esc(pd.note) + '" placeholder="e.g. batch 2, cooked by Senpai">' +
+      '<div id="pe" class="err" hidden role="alert"></div><button class="btn p full" id="pgo" style="margin-top:14px">Save production</button>' +
+      '<p class="mut">Works offline. It sends when the phone is online.</p>');
+    $$('[data-pi]').forEach(function (i) { var p = i.dataset.pi.split('|'); picker(i, function (it) { if (it) { pd[p[0]][+p[1]].item = it.item; vProd(); } }); });
+    $$('[data-pq]').forEach(function (i) { var p = i.dataset.pq.split('|'); i.oninput = function () { pd[p[0]][+p[1]].qty = i.value; }; });
+    $$('[data-px]').forEach(function (b) { var p = b.dataset.px.split('|'); b.onclick = function () { pd[p[0]].splice(+p[1], 1); if (!pd[p[0]].length) pd[p[0]].push({ item: '', qty: '' }); vProd(); }; });
+    $$('[data-pa]').forEach(function (b) { b.onclick = function () { pd[b.dataset.pa].push({ item: '', qty: '' }); vProd(); }; });
+    $('#pdt').onchange = function () { pd.date = this.value; }; $('#pnt').oninput = function () { pd.note = this.value; };
+    $('#pgo').onclick = function () {
+      var e = $('#pe'); e.hidden = true;
+      var clean = function (k) { return pd[k].filter(function (l) { return String(l.item).trim() || String(l.qty).trim(); }); };
+      var used = clean('used'), made = clean('made'), bad = null;
+      used.concat(made).forEach(function (l) { if (bad) return; if (!item(l.item)) bad = (l.item || 'An item') + ' is not in the item list. Pick it from the search.'; else if (!(+l.qty > 0)) bad = 'Type the amount for ' + item(l.item).item + '.'; });
+      if (!bad && !used.length) bad = 'Add the raw items used.';
+      if (!bad && !made.length) bad = 'Add what was made (the yield).';
+      if (bad) { e.textContent = bad; e.hidden = false; return; }
+      var U = used.map(function (l) { return { item: item(l.item).item, qty: +l.qty }; }), M = made.map(function (l) { return { item: item(l.item).item, qty: +l.qty }; });
+      dupCheck({ types: ['STOCK IN'] }, M).then(function (ok) { if (!ok) return;
+        signSheet({ title: 'Sign to save production', sub: U.length + ' used · ' + M.length + ' made', loc: 'Stock Room' }).then(function (sg) { if (!sg) return;
+          var f = { clientId: cid(), date: pd.date, used: U, made: M, note: pd.note, sign: sg };
+          U.forEach(function (l) { var k = 'Stock Room|' + l.item; D.stock[k] = n3((D.stock[k] || 0) - l.qty); });
+          M.forEach(function (l) { var k = 'Stock Room|' + l.item; D.stock[k] = n3((D.stock[k] || 0) + l.qty); }); keep(LS.d, D);
+          try { enqueue('invProduce', [f], 'Production · ' + M.map(function (l) { return l.item; }).join(', ')); } catch (x) { e.textContent = x.message; e.hidden = false; return; }
+          prodDraft = null; toast('Production saved.'); go('home');
+        });
+      });
+    };
+  }
+
+  /* ---------- buy list → PO (Dec 8, 2026, Jomu) ----------
+   * What the kitchens still need after the Stock Room's 50/30/20 split (and items the Stock Room has none of).
+   * Pick a store per item (remembered on this phone), edit amounts, then Create PO: saved, posted to the DR Alerts chat, printable A4. */
+  var STORES = ['Waltermart', 'S&R', 'Cartimar', 'Darumaya', 'Shin Mikana', 'Kands', 'Restaurant Depot', 'Kacho', 'Bucho', 'Other'];
+  var buyDraft = null;
+  function vBuy() {
+    if (myLocs().indexOf('Stock Room') < 0 && !D.me.mgr) return go('home');
+    var pl = sendPlan(), mem = load('dginv_store') || {};
+    if (!buyDraft) {
+      buyDraft = { note: '', lines: [] };
+      pl.rows.forEach(function (r) { if (r.short > 0) buyDraft.lines.push({ item: r.it.item, qty: Math.ceil(r.short), on: true, why: 'kitchens still short' }); });
+      pl.buy.forEach(function (x) { buyDraft.lines.push({ item: x.it.item, qty: Math.ceil(x.need), on: true, why: x.have === null ? 'stock room never counted' : 'stock room has none' }); });
+    }
+    var bd = buyDraft, cats = {}, ord = catOrder();
+    bd.lines.forEach(function (l, i) { var it = item(l.item) || { cat: 'Other', uom: '' }; (cats[it.cat] = cats[it.cat] || []).push(i); });
+    var nOn = bd.lines.filter(function (l) { return l.on && +l.qty > 0; }).length;
+    var h = '<h1>Buy list</h1><p class="mut">What the kitchens still need after the Stock Room splits its stock (LP 50% · Bacoor 30% · Dasma 20%). Untick what you won\'t buy, fix amounts, pick a store.</p>' +
+      (bd.lines.length ? ord.concat(Object.keys(cats).filter(function (c) { return ord.indexOf(c) < 0; })).filter(function (c) { return cats[c]; }).map(function (c) {
+        return '<div class="cat">' + esc(c) + '</div>' + cats[c].map(function (i) { var l = bd.lines[i], it = item(l.item) || { uom: '' }, st = mem[l.item] || '';
+          return '<div class="bl' + (l.on ? '' : ' off') + '"><label class="bk"><input type="checkbox" data-bo="' + i + '"' + (l.on ? ' checked' : '') + '><span><b>' + esc(l.item) + '</b><small>' + esc(l.why) + '</small></span></label>' +
+            '<div class="row"><div><label for="bq' + i + '">Amount (' + esc(it.uom) + ')</label><input id="bq' + i + '" type="number" inputmode="decimal" min="0" step="any" data-bq="' + i + '" value="' + esc(l.qty) + '"></div>' +
+            '<div><label for="bs' + i + '">Store</label><select id="bs' + i + '" data-bs="' + esc(l.item) + '"><option value="">—</option>' + STORES.map(function (x) { return '<option' + (x === st ? ' selected' : '') + '>' + esc(x) + '</option>'; }).join('') + '</select></div></div></div>'; }).join('');
+      }).join('') : '<p class="mut">Nothing to buy: the Stock Room can cover every kitchen that is below par.</p>') +
+      '<div class="card"><label for="bpick">Add another item</label><div class="pick"><input id="bpick" placeholder="Type to search"></div></div>' +
+      '<label for="bnt">Note (optional)</label><input id="bnt" value="' + esc(bd.note) + '" placeholder="e.g. for Friday buying">' +
+      '<div id="be" class="err" hidden role="alert"></div><button class="btn p full" id="bgo" style="margin-top:14px"' + (nOn ? '' : ' disabled') + '>Create PO (' + nOn + ' item' + (nOn === 1 ? '' : 's') + ')</button>' +
+      '<p class="mut">Needs internet. The PO is saved, posted to the RYW DR Alerts chat, and opens as an A4 page to print or save as PDF.</p><h2>Recent POs</h2><div id="bpl"><p class="mut"><span class="spin"></span> Loading…</p></div>';
+    shell(h);
+    $$('[data-bo]').forEach(function (c) { c.onchange = function () { bd.lines[+c.dataset.bo].on = c.checked; vBuy(); }; });
+    $$('[data-bq]').forEach(function (i) { i.oninput = function () { bd.lines[+i.dataset.bq].qty = i.value; }; });
+    $$('[data-bs]').forEach(function (s) { s.onchange = function () { var m = load('dginv_store') || {}; if (s.value) m[s.dataset.bs] = s.value; else delete m[s.dataset.bs]; keep('dginv_store', m); }; });
+    $('#bnt').oninput = function () { bd.note = this.value; };
+    picker($('#bpick'), function (it) { if (!it) return; if (!bd.lines.some(function (l) { return l.item === it.item; })) bd.lines.push({ item: it.item, qty: '', on: true, why: 'added by hand' }); vBuy(); });
+    $('#bgo').onclick = function () {
+      var b = this, e = $('#be'), m = load('dginv_store') || {}; e.hidden = true;
+      var L = bd.lines.filter(function (l) { return l.on; });
+      var bad = L.filter(function (l) { return !(+l.qty > 0); })[0];
+      if (bad) { e.textContent = 'Type the amount for ' + bad.item + ', or untick it.'; e.hidden = false; return; }
+      if (!navigator.onLine) { e.textContent = 'Creating a PO needs internet.'; e.hidden = false; return; }
+      signSheet({ title: 'Sign to create PO', sub: L.length + ' item(s)', loc: 'Stock Room', ok: 'Sign & create PO' }).then(function (sg) { if (!sg) return;
+        busy(b, 'Creating PO…');
+        api('invPoCreate', { clientId: cid(), lines: L.map(function (l) { return { item: l.item, qty: +l.qty, store: m[l.item] || '' }; }), note: bd.note, sign: sg }).then(function (po) {
+          buyDraft = null; toast(po.id + ' created.'); poPrint(po);
+        }, function (x) { unbusy(b); e.textContent = /only available in the back office/i.test(x.message) ? 'The server is not updated yet for POs. Ask Jomu to install the latest Inventory.gs.' : x.message; e.hidden = false; });
+      });
+    };
+    if (!navigator.onLine) { $('#bpl').innerHTML = '<p class="mut">Needs internet.</p>'; return; }
+    api('invPoList').then(function (list) {
+      $('#bpl').innerHTML = list.length ? '<ul class="list">' + list.map(function (p, i) { return '<li><div class="n"><b>' + esc(p.id) + '</b><small>' + esc(fdt(p.time)) + ' · ' + esc(p.by) + ' · ' + p.lines.length + ' item(s)</small></div><button class="btn sm" data-pp="' + i + '">Open</button></li>'; }).join('') + '</ul>' : '<p class="mut">No POs yet.</p>';
+      $$('[data-pp]').forEach(function (x) { x.onclick = function () { poPrint(list[+x.dataset.pp]); }; });
+    }, function () { $('#bpl').innerHTML = '<p class="mut">Not available yet (server update needed).</p>'; });
+  }
+  function poPrint(po) {
+    var by = {}; po.lines.forEach(function (l) { var k = l.store || 'No store picked'; (by[k] = by[k] || []).push(l); });
+    var keys = STORES.filter(function (x) { return by[x]; }).concat(Object.keys(by).filter(function (x) { return STORES.indexOf(x) < 0; }));
+    var n = 0, now = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19);
+    var rows = keys.map(function (k) { return '<tr class="cat"><td colspan="6">' + esc(k) + ' · ' + by[k].length + '</td></tr>' + by[k].map(function (l) { n++; return '<tr><td>' + n + '</td><td>' + esc(l.item) + '<br><small>' + esc(l.cat || '') + '</small></td><td class="n"><b>' + esc(Number(l.qty).toLocaleString('en-PH', { maximumFractionDigits: 2 })) + '</b></td><td>' + esc(l.uom) + '</td><td><span class="wb"></span></td><td><span class="wb"></span></td></tr>'; }).join(''); }).join('');
+    var txt = fdt(po.date || po.time) + '\n' + po.id + ' · to buy\n\n' + keys.map(function (k) { return k + '\n' + by[k].map(function (l) { return l.item + ': ' + fq(l.qty, l.uom); }).join('\n'); }).join('\n\n');
+    root.innerHTML = '<div class="prbar" role="toolbar" aria-label="PO actions"><button type="button" id="pbk">‹ Back</button><button type="button" id="pp">🖨 Print</button><button type="button" id="pd" class="o">⬇ Download PDF</button><button type="button" id="pc" class="o">Copy for GC</button><span>PDF: pick “Save as PDF” in the print window · A4</span></div>' +
+      '<article class="prt" aria-label="Purchase order ' + esc(po.id) + '"><header><img src="logo.png" alt="Dandelions Gourmet logo"><div class="co"><b>Dandelions Gourmet</b><span>RYW Ramen · Stock Room (Dasma)</span></div><div class="doc"><h1>PURCHASE ORDER</h1><div class="no">' + esc(po.id) + '</div></div></header>' +
+      '<section class="meta"><div><small>Date</small><b>' + esc(fdt(po.date || po.time)) + '</b></div><div><small>Made by</small><b>' + esc(po.by) + '</b></div><div><small>Items</small><b>' + po.lines.length + '</b></div><div><small>Note</small><span>' + esc(po.note || '—') + '</span></div></section>' +
+      '<table><colgroup><col style="width:8mm"><col><col style="width:22mm"><col style="width:14mm"><col style="width:26mm"><col style="width:26mm"></colgroup><thead><tr><th>#</th><th>Item</th><th class="n">Qty</th><th>Unit</th><th>Bought qty</th><th>Price</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      '<p class="hint">After buying, enter the receipt in Stock In. That adds the items to the Stock Room and to PO JOMU REPORTS.</p>' +
+      '<footer><span>Dandelions Inventory app · printed ' + esc(fdt(now)) + ' by ' + esc(S.name) + '</span><span>' + esc(po.id) + '</span></footer></article>';
+    $('#pbk').onclick = function () { vBuy(); }; $('#pp').onclick = $('#pd').onclick = function () { window.print(); };
+    $('#pc').onclick = function () { if (navigator.clipboard) navigator.clipboard.writeText(txt).then(function () { toast('Copied. Paste it in the GC.'); }); };
+    window.scrollTo(0, 0);
+  }
+
   /* ---------- DR calculator ---------- */
   function vCalc() {
     var h = '<h1>DR Calculator</h1><p class="mut">Type how many orders you expect for each menu item. The ingredients to DR are added up below.</p><div id="ml"></div><h2>Ingredients needed</h2><div id="res"></div>' +
@@ -892,7 +1064,8 @@
       var lines = sd.lines.filter(function (l) { return l.item; }), bad = lines.filter(function (l) { return !item(l.item) || !(+l.qty > 0); })[0];
       if (!lines.length) { e.textContent = 'Add at least one item.'; e.hidden = false; return; }
       if (bad) { e.textContent = item(bad.item) ? 'Type the quantity for ' + bad.item + '.' : bad.item + ' is not in the item list.'; e.hidden = false; return; }
-      signSheet({ title: mgr ? 'Sign to confirm Stock In' : 'Sign to send for approval', loc: 'Stock Room' }).then(function (sg) { if (sg) doSend(sg); });
+      dupCheck({ types: ['STOCK IN'] }, lines.map(function (l) { return { item: item(l.item).item, qty: +l.qty }; })).then(function (ok) { if (!ok) return;
+        signSheet({ title: mgr ? 'Sign to confirm Stock In' : 'Sign to send for approval', loc: 'Stock Room' }).then(function (sg) { if (sg) doSend(sg); }); });
     };
     function doSend(sg) {
       var e = $('#se'), lines = sd.lines.filter(function (l) { return l.item; });
@@ -1041,7 +1214,8 @@
 
   function vMore() {
     var cats = []; D.items.forEach(function (i) { if (cats.indexOf(i.cat) < 0) cats.push(i.cat); });
-    var h = '<h1>More</h1><div class="card"><button class="btn full" data-go="calc">DR Calculator (menu → ingredients)</button></div>';
+    var h = '<h1>More</h1><div class="card"><button class="btn full" data-go="calc">DR Calculator (menu → ingredients)</button>' +
+      (myLocs().indexOf('Stock Room') >= 0 ? '<button class="btn full" data-go="prod" style="margin-top:10px">🍳 Production (raw used → yield)</button><button class="btn full" data-go="buy" style="margin-top:10px">🛒 Buy list / PO</button>' : '') + '</div>';
     if (D.me.mgr) h += '<div class="card"><button class="btn full" data-go="devices">📱 Company devices (approve / remove phones)</button></div>';
     if (D.me.addItem) h += '<div class="card"><h2 style="margin-top:0">Add item</h2><label for="an">Item name</label><input id="an" placeholder="e.g. Gochujang">' +
       '<label for="ac">Category</label><select id="ac"><option value="">Pick…</option>' + cats.map(function (c) { return '<option>' + esc(c) + '</option>'; }).join('') + '</select>' +
