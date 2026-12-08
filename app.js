@@ -3,7 +3,7 @@
   'use strict';
   var API = 'https://script.google.com/macros/s/AKfycbymk5SVGx_7lthOnFsmhyfdXxzcSsZrX1Xc3vqf8aw-4Wx_P4ME5DC7ybSzCZs2YGko/exec';
   var VER = '1.7';
-  var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs' };
+  var LS = { s: 'dginv_s', d: 'dginv_d', q: 'dginv_q', loc: 'dginv_loc', calc: 'dginv_calc', drs: 'dginv_drs', az: 'dginv_az' };
   var S = load(LS.s), D = load(LS.d), Q = load(LS.q) || [], DRS = load(LS.drs) || [], CALC = load(LS.calc) || {};
   var DEEP = '', root = document.getElementById('app'), SPL = (function () { var x = document.querySelector('#app .dgs'); return x ? x.outerHTML : ''; })(), view = 'home', flushing = false, draftDR = null, stockDraft = null, REQ = load('dginv_req') || { pending: [], recent: [] }, INB = load('dginv_inb') || { requests: [], follow: [], incidents: [], types: ['Spoilage', 'Wrong punch', 'Customer complaint', 'Staff fault'] }, askDraft = {}, incDraft = null;
 
@@ -180,7 +180,7 @@
   function render(arg) {
     if (!S) { if (DEVBLK) return; return vLogin(); }
     if (!D) { root.innerHTML = SPL ? SPL.replace(/(<span class="m">)[^<]*/, '$1Loading items…') : '<main class="wrap"><p><span class="spin"></span> Loading items…</p></main>'; refresh(); return; }
-    ({ devices: vDevices, home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint, ask: vAsk, inc: vInc, incv: vIncV }[view] || vHome)(arg);
+    ({ devices: vDevices, home: vHome, drs: vDrs, newdr: vNewDr, count: vCount, stock: vStock, calc: vCalc, stockin: vStockIn, more: vMore, dr: vDr, req: vReq, print: vPrint, stockpr: vStockPr, ask: vAsk, inc: vInc, incv: vIncV }[view] || vHome)(arg);
   }
 
   /* ---------- login ---------- */
@@ -494,7 +494,8 @@
     dr.filter = dr.filter || 'send'; dr.q = dr.q || '';
     if (!dr.br[b]) dr.br[b] = fillBranch(b); else dr.br[b] = brFix(dr.br[b]);
     var br = dr.br[b];
-    if (pre && pre.lines) { pre.lines.forEach(function (l) { br.rep[l.item] = +l.qty || 0; br.src[l.item] = br.src[l.item] || 'calculator'; }); if (pre.note) dr.note = pre.note; }
+    if (pre && pre.only) { br.rep = {}; br.src = {}; br.by = {}; br.reqIds = []; } // from the stock split: only the split amounts, no predictions
+    if (pre && pre.lines) { pre.lines.forEach(function (l) { br.rep[l.item] = +l.qty || 0; br.src[l.item] = br.src[l.item] || (pre.only ? 'split' : 'calculator'); }); if (pre.note) dr.note = pre.note; }
     saveDraft();
     var mt = menuTotals(br), sug = {}; D.items.forEach(function (it) { var q = predict(b, it.item); if (q) sug[it.item] = q; });
     var menus = menusFor(b), nReq = br.reqIds.length;
@@ -712,16 +713,19 @@
   /* ---------- stock overview ---------- */
   function vStock(loc) {
     var locs = D.me.mgr ? D.locs : myLocs(); loc = loc || load(LS.loc) || locs[0]; if (locs.indexOf(loc) < 0) loc = locs[0];
-    var h = '<div class="row"><h1 style="flex:3">Stock</h1><button class="btn sm" id="rf">Refresh</button></div><div class="seg">' + locs.map(function (l) { return '<button type="button" class="' + bc(l) + '" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' +
+    var az = load(LS.az) === true;
+    var h = '<div class="row"><h1 style="flex:3">Stock</h1><button class="btn sm" id="spr" aria-label="Print or save this stock list as PDF">🖨 Print / PDF</button><button class="btn sm" id="rf">Refresh</button></div><div class="seg">' + locs.map(function (l) { return '<button type="button" class="' + bc(l) + '" aria-pressed="' + (l === loc) + '" data-l="' + esc(l) + '">' + esc(l) + '</button>'; }).join('') + '</div>' +
+      '<div class="seg" id="srt" role="group" aria-label="Sort items" style="margin-top:10px"><button type="button" data-az="0" aria-pressed="' + !az + '">By category</button><button type="button" data-az="1" aria-pressed="' + az + '">A to Z</button></div>' +
       '<div class="row" style="margin-top:10px"><input id="ss" placeholder="Search items" aria-label="Search items"><label style="flex:0 0 auto;display:flex;gap:8px;align-items:center;margin:0"><input type="checkbox" id="lo" style="width:28px;min-height:28px"> Below par only</label></div><div id="sl"></div>';
     shell(h);
     function draw() {
       var q = $('#ss').value.trim().toLowerCase(), lo = $('#lo').checked, cat = '', out = '';
-      D.items.forEach(function (it) {
+      (az ? azItems() : D.items).forEach(function (it) {
         if (q && (it.item + ' ' + it.cat).toLowerCase().indexOf(q) < 0) return;
         var s = stockOf(loc, it.item), p = it.par[loc] || {}, below = s !== null && p.par !== null && p.par !== undefined && s < p.par;
         if (lo && !below) return;
-        if (it.cat !== cat) { cat = it.cat; out += '<div class="cat">' + esc(cat) + '</div>'; }
+        var hd = az ? it.item.charAt(0).toUpperCase().replace(/[^A-Z]/, '#') : it.cat;
+        if (hd !== cat) { cat = hd; out += '<div class="cat">' + esc(cat) + '</div>'; }
         out += '<ul class="list"><li><div class="n"><b>' + esc(it.item) + '</b><small>' + (p.par !== null && p.par !== undefined ? 'par ' + esc(fq(p.par, it.uom)) + ' · full ' + esc(fq(p.full, it.uom)) : 'no par set') + (below && p.full ? ' · to DR ' + esc(fq(p.full - s, it.uom)) : '') + '<br>' + esc(lastTxt(loc, it)) + '</small></div><span class="q ' + (below ? 'low' : s !== null ? 'good' : '') + '">' + (s === null ? '—' : (below ? '🔴 ' : '') + esc(fq(s, it.uom))) + '</span></li></ul>';
       });
       $('#sl').innerHTML = out || '<p class="mut">Nothing to show.</p>';
@@ -729,6 +733,88 @@
     $('#ss').oninput = draw; $('#lo').onchange = draw; draw();
     $$('[data-l]').forEach(function (b) { b.onclick = function () { keep(LS.loc, b.dataset.l); vStock(b.dataset.l); }; });
     $('#rf').onclick = function () { var b = this; busy(b, 'Loading…'); refresh(true).then(function () { vStock(loc); }); };
+    $$('[data-az]').forEach(function (b) { b.onclick = function () { keep(LS.az, b.dataset.az === '1'); vStock(loc); }; });
+    $('#spr').onclick = function () { go('stockpr', loc); };
+  }
+
+  /* ---------- printable stock list + what to send (Dec 8, 2026, Jomu) ----------
+   * A to Z running stock for one location, A4, print or "Save as PDF".
+   * For the Stock Room it also splits what is on hand to the kitchens LP 50%, Bacoor 30%, Dasma 20%:
+   * only kitchens below par get items, no kitchen gets more than it needs to be full,
+   * a kitchen's unused share goes to the others by the same split, and sends never pass what is on hand. */
+  var SPLIT = { LP: 50, Bacoor: 30, Dasma: 20 };
+  function azItems() { return D.items.slice().sort(function (a, b) { return a.item.toLowerCase().localeCompare(b.item.toLowerCase()); }); }
+  function needOf(b, it) {
+    var s = stockOf(b, it.item), p = it.par[b] || {};
+    if (s === null || p.par === null || p.par === undefined || !p.full || s >= p.par) return 0;
+    return Math.ceil(n3(p.full - s));
+  }
+  function splitStock(have, need) {
+    var give = {}, rem = {}, A = Math.max(0, Math.floor(have));
+    Object.keys(need).forEach(function (b) { give[b] = 0; rem[b] = need[b]; });
+    while (A > 0) {
+      var act = Object.keys(rem).filter(function (b) { return rem[b] > 0; }); if (!act.length) break;
+      var tw = act.reduce(function (t, b) { return t + SPLIT[b]; }, 0), pool = A, got = 0;
+      act.forEach(function (b) { var g = Math.min(rem[b], Math.floor(pool * SPLIT[b] / tw)); give[b] += g; rem[b] -= g; A -= g; got += g; });
+      if (!got) act.sort(function (x, y) { return SPLIT[y] - SPLIT[x]; }).forEach(function (b) { if (A > 0 && rem[b] > 0) { give[b]++; rem[b]--; A--; } });
+    }
+    return give;
+  }
+  function sendPlan() {
+    var brs = Object.keys(SPLIT), plan = { rows: [], buy: [], by: {} };
+    brs.forEach(function (b) { plan.by[b] = []; });
+    D.items.forEach(function (it) {
+      var need = {}, tot = 0; brs.forEach(function (b) { var q = needOf(b, it); if (q > 0) { need[b] = q; tot += q; } });
+      if (!tot) return;
+      var have = stockOf('Stock Room', it.item);
+      if (have === null || have < 1) { plan.buy.push({ it: it, need: tot, have: have }); return; }
+      var g = splitStock(have, need), sent = 0;
+      brs.forEach(function (b) { if (g[b] > 0) { plan.by[b].push({ it: it, qty: g[b], need: need[b] }); sent += g[b]; } });
+      plan.rows.push({ it: it, have: have, g: g, left: n3(have - sent), short: tot - sent });
+    });
+    return plan;
+  }
+  function vStockPr(loc) {
+    var locs = D.me.mgr ? D.locs : myLocs(); if (locs.indexOf(loc) < 0) loc = locs[0];
+    var fnum = function (x) { return Number(n3(x)).toLocaleString('en-PH', { maximumFractionDigits: 1 }); };
+    var now = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 19), nOk = 0, nLow = 0, nNeg = 0, nNone = 0, n = 0;
+    var rows = azItems().map(function (it) {
+      var s = stockOf(loc, it.item), p = it.par[loc] || {}, hasPar = p.par !== null && p.par !== undefined, st, cls = '';
+      if (s === null) { nNone++; return ''; }
+      if (s < 0) { st = 'Below zero'; cls = 'neg'; nNeg++; } else if (hasPar && s < p.par) { st = 'Below par'; cls = 'low'; nLow++; } else { st = hasPar ? 'OK' : 'No par set'; if (hasPar) nOk++; }
+      n++;
+      return '<tr class="' + cls + '"><td>' + n + '</td><td>' + esc(it.item) + '</td><td>' + esc(it.uom) + '</td><td class="n"><b>' + esc(fnum(s)) + '</b></td><td class="n">' + (hasPar ? esc(fnum(p.par)) : '—') + '</td><td class="n">' + (p.full ? esc(fnum(p.full)) : '—') + '</td><td class="stt">' + st + '</td></tr>';
+    }).join('');
+    var none = azItems().filter(function (it) { return stockOf(loc, it.item) === null; }).map(function (it) { return it.item; });
+    var h = '<div class="prbar" role="toolbar" aria-label="Stock list actions"><button type="button" id="pbk">‹ Back</button><button type="button" id="pp">🖨 Print</button><button type="button" id="pd" class="o">⬇ Download PDF</button><span>PDF: pick “Save as PDF” in the print window · A4</span></div>' +
+      '<article class="prt stk" aria-label="Running stock ' + esc(loc) + '"><header><img src="logo.png" alt="Dandelions Gourmet logo"><div class="co"><b>Dandelions Gourmet</b><span>RYW Ramen · ' + esc(loc) + (loc === 'Stock Room' ? ' (Dasma)' : ' kitchen') + '</span></div>' +
+      '<div class="doc"><h1>RUNNING STOCK</h1><div class="no">A to Z</div></div></header>' +
+      '<section class="meta"><div><small>Location</small><b>' + esc(loc) + '</b></div><div><small>Data as of</small><b>' + esc(fdt(D.at || now)) + '</b></div><div><small>OK · Below par</small><b>' + nOk + ' · ' + nLow + '</b></div><div><small>Below zero · No count</small><b>' + nNeg + ' · ' + nNone + '</b></div></section>' +
+      '<p class="hint">Running stock = last count + stock in − DRs out − used − waste. <b>Below zero</b> means a delivery or count was not recorded: check the shelf.</p>' +
+      '<table><colgroup><col style="width:8mm"><col><col style="width:13mm"><col style="width:24mm"><col style="width:20mm"><col style="width:20mm"><col style="width:24mm"></colgroup>' +
+      '<thead><tr><th>#</th><th>Item</th><th>Unit</th><th class="n">Running stock</th><th class="n">Par</th><th class="n">Full</th><th>Status</th></tr></thead><tbody>' + (rows || '<tr><td colspan="7">No counted items yet.</td></tr>') + '</tbody></table>' +
+      (none.length ? '<p class="hint"><b>No count yet (' + none.length + '):</b> ' + esc(none.join(', ')) + '.</p>' : '');
+    if (loc === 'Stock Room') {
+      var pl = sendPlan(), brs = Object.keys(SPLIT), cOrd = catOrder();
+      var byCat = function (list) { var c = {}; list.forEach(function (x) { (c[x.it.cat] = c[x.it.cat] || []).push(x); }); return cOrd.filter(function (k) { return c[k]; }).map(function (k) { return { cat: k, list: c[k].sort(function (a, b) { return a.it.item.toLowerCase().localeCompare(b.it.item.toLowerCase()); }) }; }); };
+      h += '<section class="send"><h2>WHAT TO SEND · LP 50% · Bacoor 30% · Dasma 20%</h2>' +
+        '<p class="hint">Only items below par in a kitchen and on hand in the Stock Room. No kitchen gets more than it needs to be full; a kitchen\'s unused share goes to the others. Sends never add up to more than the Stock Room has.</p>' +
+        (pl.rows.length ? '<table><colgroup><col><col style="width:11mm"><col style="width:18mm"><col style="width:15mm"><col style="width:16mm"><col style="width:15mm"><col style="width:15mm"><col style="width:17mm"></colgroup><thead><tr><th>Item</th><th>Unit</th><th class="n">In stock</th><th class="n">LP</th><th class="n">Bacoor</th><th class="n">Dasma</th><th class="n">Left</th><th class="n">Short</th></tr></thead><tbody>' +
+          pl.rows.sort(function (a, b) { return a.it.item.toLowerCase().localeCompare(b.it.item.toLowerCase()); }).map(function (r) {
+            return '<tr><td>' + esc(r.it.item) + '</td><td>' + esc(r.it.uom) + '</td><td class="n">' + esc(fnum(r.have)) + '</td>' + brs.map(function (b) { return '<td class="n"><b>' + esc(fnum(r.g[b] || 0)) + '</b></td>'; }).join('') + '<td class="n">' + esc(fnum(r.left)) + '</td><td class="n' + (r.short > 0 ? ' shrt' : '') + '">' + (r.short > 0 ? esc(fnum(r.short)) : '–') + '</td></tr>';
+          }).join('') + '</tbody></table>' : '<p>Nothing to send: no kitchen is below par for items on hand.</p>') +
+        brs.map(function (b) {
+          var L = pl.by[b]; if (!L.length) return '';
+          return '<div class="br"><h3><span style="color:' + (BCOL[b] || '#111') + '">' + esc(b) + '</span> · ' + SPLIT[b] + '% · ' + L.length + ' item' + (L.length === 1 ? '' : 's') + '</h3>' +
+            byCat(L).map(function (g) { return '<h4>' + esc(g.cat) + '</h4><ul>' + g.list.map(function (x) { return '<li>' + esc(x.it.item) + ': <b>' + esc(fq(x.qty, x.it.uom)) + '</b>' + (x.qty < x.need ? ' <small>(needs ' + esc(fq(x.need, x.it.uom)) + ' to be full)</small>' : '') + '</li>'; }).join('') + '</ul>'; }).join('') + '</div>';
+        }).join('') +
+        (pl.buy.length ? '<div class="br buy"><h3>Buy or produce first · Stock Room has none</h3>' + byCat(pl.buy).map(function (g) { return '<h4>' + esc(g.cat) + '</h4><ul>' + g.list.map(function (x) { return '<li>' + esc(x.it.item) + ': <b>' + esc(fq(x.need, x.it.uom)) + '</b> <small>(all kitchens)</small></li>'; }).join('') + '</ul>'; }).join('') + '</div>' : '') +
+        '<p class="hint">Kitchen stock is each kitchen\'s last count plus DRs received, minus sales. Check the kitchen before sending.</p></section>';
+      if (myLocs().indexOf('Stock Room') >= 0) h = h.replace('<span>PDF:', brs.map(function (b) { return pl.by[b].length ? '<button type="button" class="o" data-mkdr="' + b + '">Make DR · ' + b + '</button>' : ''; }).join('') + '<span>PDF:');
+      root.innerHTML = h + '<footer><span>Dandelions Inventory app · printed ' + esc(fdt(now)) + ' by ' + esc(S.name) + '</span><span>' + esc(loc) + '</span></footer></article>';
+      $$('[data-mkdr]').forEach(function (bt) { bt.onclick = function () { var b = bt.dataset.mkdr; go('newdr', { to: b, lines: pl.by[b].map(function (x) { return { item: x.it.item, qty: x.qty }; }), note: 'From stock split (' + SPLIT[b] + '%)', only: true }); }; });
+    } else root.innerHTML = h + '<footer><span>Dandelions Inventory app · printed ' + esc(fdt(now)) + ' by ' + esc(S.name) + '</span><span>' + esc(loc) + '</span></footer></article>';
+    $('#pbk').onclick = function () { back(); }; $('#pp').onclick = $('#pd').onclick = function () { window.print(); }; window.scrollTo(0, 0);
   }
 
   /* ---------- DR calculator ---------- */
